@@ -9,13 +9,11 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from pathlib import Path
 from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from ollama_client import DEFAULT_BASE_URL, OllamaClient, OllamaError
@@ -24,7 +22,12 @@ from store import Store
 app = FastAPI(title="AgentSys", version="0.1.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    # The UI is served independently (static server on 8176; Vite dev on 5173),
+    # so browser origins must be allow-listed for the API on 8175.
+    allow_origins=[
+        "http://127.0.0.1:8176", "http://localhost:8176",
+        "http://127.0.0.1:5173", "http://localhost:5173",
+    ],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -171,28 +174,13 @@ async def chat(body: ChatIn) -> StreamingResponse:
 
 
 # -- frontend production build -------------------------------------------------
-# When the React production build exists, serve it from this process so the
-# AgentSysStart.bat launcher only needs the Python backend (no Node at runtime).
-
-FRONTEND_DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
-
-if FRONTEND_DIST.is_dir():
-    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
-
-    @app.get("/{full_path:path}", include_in_schema=False)
-    async def frontend(full_path: str) -> Any:
-        if full_path.startswith("api/"):
-            raise HTTPException(status_code=404, detail="Not found.")
-        candidate = FRONTEND_DIST / full_path
-        if full_path and candidate.is_file():
-            return FileResponse(candidate)
-        return FileResponse(FRONTEND_DIST / "index.html")
-
+# The UI is served independently (AgentSysStart.bat runs a static file server on
+# port 8176 against app/frontend/dist), so this backend exposes the API only.
 
 def main() -> None:  # pragma: no cover — convenience launcher
     import os
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("PORT", "8000")))
+    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("PORT", "8175")))
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -17,6 +17,17 @@ function Stats({ message }: { message: Message }) {
   );
 }
 
+/** Local date + time, e.g. "13 Nov 2026, 09:41 PM". */
+function formatStamp(epochSeconds: number): string {
+  return new Date(epochSeconds * 1000).toLocaleString(undefined, {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function MessageList({
   messages,
   streaming,
@@ -42,6 +53,7 @@ export function MessageList({
             {m.role === "assistant" ? <Markdown text={m.content} /> : m.content}
           </div>
           <Stats message={m} />
+          <div className="msg-stamp">{formatStamp(m.created_at)}</div>
         </div>
       ))}
       {streaming && <div className="typing-cursor" aria-hidden="true" />}

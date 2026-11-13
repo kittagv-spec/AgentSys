@@ -146,6 +146,8 @@ export default function App() {
                     next[next.length - 1] = {
                       ...last,
                       id: last.id === "local-assistant-streaming" ? `local-${Date.now()}` : last.id,
+                      // completion time drives the bubble's date/time stamp
+                      created_at: Date.now() / 1000,
                       stats: stats as Message["stats"],
                     };
                   }

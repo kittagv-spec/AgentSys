@@ -286,8 +286,15 @@ body {
   margin-top: 5px;
 }
 
-.msg.user .msg-stats {
-  display: none;
+.msg-stamp {
+  font-size: 11px;
+  color: var(--text-faint);
+  margin-top: 2px;
+  opacity: 0.85;
+}
+
+.msg.user .msg-stamp {
+  margin-top: 4px;
 }
 
 .typing-cursor {

@@ -1,6 +1,12 @@
 import type { ConversationSummary, Health, Message, ModelInfo } from "./types";
 
-const BASE = "/api";
+/**
+ * The UI is independent of the backend: it is served by its own static server
+ * (port 8176) and talks to the backend API directly on port 8175. Override with
+ * VITE_API_BASE for other deployments.
+ */
+const API_BASE: string =
+  (import.meta.env.VITE_API_BASE as string | undefined) ?? "http://127.0.0.1:8175";
 
 async function jsonOrThrow<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -18,17 +24,17 @@ async function jsonOrThrow<T>(res: Response): Promise<T> {
 
 export const api = {
   health: (): Promise<Health> =>
-    fetch(`${BASE}/health`).then((r) => jsonOrThrow<Health>(r)),
+    fetch(`${API_BASE}/api/health`).then((r) => jsonOrThrow<Health>(r)),
 
   models: (): Promise<{ models: ModelInfo[] }> =>
-    fetch(`${BASE}/models`).then((r) => jsonOrThrow<{ models: ModelInfo[] }>(r)),
+    fetch(`${API_BASE}/api/models`).then((r) => jsonOrThrow<{ models: ModelInfo[] }>(r)),
 
   listConversations: (): Promise<{ conversations: ConversationSummary[] }> =>
-    fetch(`${BASE}/conversations`).then((r) =>
+    fetch(`${API_BASE}/api/conversations`).then((r) =>
       jsonOrThrow<{ conversations: ConversationSummary[] }>(r)),
 
   createConversation: (model?: string): Promise<ConversationSummary> =>
-    fetch(`${BASE}/conversations`, {
+    fetch(`${API_BASE}/api/conversations`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model }),
@@ -37,11 +43,11 @@ export const api = {
   getConversation: (
     id: string,
   ): Promise<{ conversation: ConversationSummary; messages: Message[] }> =>
-    fetch(`${BASE}/conversations/${id}`).then((r) =>
+    fetch(`${API_BASE}/api/conversations/${id}`).then((r) =>
       jsonOrThrow<{ conversation: ConversationSummary; messages: Message[] }>(r)),
 
   deleteConversation: (id: string): Promise<{ ok: boolean }> =>
-    fetch(`${BASE}/conversations/${id}`, { method: "DELETE" }).then((r) =>
+    fetch(`${API_BASE}/api/conversations/${id}`, { method: "DELETE" }).then((r) =>
       jsonOrThrow<{ ok: boolean }>(r)),
 
   /** POST /chat with SSE streaming. onEvent receives parsed stream events. */
@@ -54,7 +60,7 @@ export const api = {
     },
     signal: AbortSignal,
   ): Promise<void> {
-    const res = await fetch(`${BASE}/chat`, {
+    const res = await fetch(`${API_BASE}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
