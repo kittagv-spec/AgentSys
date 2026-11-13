@@ -14,7 +14,8 @@ from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ollama_client import DEFAULT_BASE_URL, OllamaClient, OllamaError
@@ -167,6 +168,25 @@ async def chat(body: ChatIn) -> StreamingResponse:
     return StreamingResponse(stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache",
                                       "X-Accel-Buffering": "no"})
+
+
+# -- frontend production build -------------------------------------------------
+# When the React production build exists, serve it from this process so the
+# AgentSysStart.bat launcher only needs the Python backend (no Node at runtime).
+
+FRONTEND_DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+
+if FRONTEND_DIST.is_dir():
+    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def frontend(full_path: str) -> Any:
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found.")
+        candidate = FRONTEND_DIST / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(FRONTEND_DIST / "index.html")
 
 
 def main() -> None:  # pragma: no cover — convenience launcher

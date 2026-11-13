@@ -1,6 +1,6 @@
 """SQLite persistence for the AgentSys prototype.
 
-Data root follows ADR-001: AgentSys-owned data lives under %LOCALAPPDATA%\AgentSys,
+Data root follows ADR-001: AgentSys-owned data lives under %LOCALAPPDATA%\\AgentSys,
 behind a configurable data-root abstraction (AGENTSYS_DATA_ROOT overrides it).
 """
 
