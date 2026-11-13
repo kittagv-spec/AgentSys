@@ -1,0 +1,128 @@
+AgentSys — Phase 0 Progress
+Updated: 2026-11-13
+
+Status: Phase 0 is in progress. No AgentSys implementation code has been created or modified.
+
+Completed / confirmed
+- User confirmed this PC is the target and the hardware inventory is current.
+- Hardware inventory is present in files/agentsys_hw.txt: Intel Core i7-4790S (4 cores / 8 threads), 16 GB dual-channel DDR3-1600, SSD, Windows 11 Pro build 22621, about 31.3 GB free on C: at inventory time.
+- User confirmed Ollama 0.40.16 and model location D:\AI_new\Ollama\models.
+- User selected Phi-4 Mini as the chat model. Existing inventory and benchmark identify it as phi4-mini:4b, Q4_K_M, digest 3d8405fd2f21.
+- Preliminary benchmark results are present in files/bench_results.jsonl. For Phi-4 Mini with thinking off, recorded values include 21.44 s cold load, 21.87 s cold first token, 0.49 s warm short-prompt first token, 7.96 tokens/s generation, 100% valid JSON, and 100% correct tool selection on the benchmark's 10 test cases.
+- The Phi-4 Mini thinking-on record also reports 100% valid JSON and tool selection on those 10 cases, with 7.86 tokens/s generation.
+
+Benchmark evidence limitations / follow-up
+- Treat Phi-4 Mini as the user-selected model; its full Phase 0 performance and quality validation is not yet complete.
+- The current benchmark script has only 10 tool-selection cases, not the plan's 100 structured-output prompts, and explicitly leaves grounded-answer/RAG scoring for later.
+- No embedding-model comparison or retrieval recall/indexing-speed evaluation is recorded.
+- The recorded 0.07 GB Ollama RAM value is not credible for a loaded 4B model; validate peak process/system memory with a suitable measurement before using it for decisions.
+- Prefix-cache reuse is not demonstrated by the recorded counters: the Phi-4 Mini first and second prompt token counts are 1292 and 1293. Investigate before claiming cache reuse.
+- The recorded benchmark set does not contain all candidates listed in the plan, but the user has explicitly selected Phi-4 Mini. Record any decision to waive further chat-model comparisons in ADR-003 rather than treating missing comparisons as measured results.
+
+Phase 0 work still open
+1. Benchmark embeddings: use installed nomic-embed-text as the baseline; compare at least two small alternatives on the same golden retrieval set for Recall@5/10, indexing throughput, and RAM. Confirm available disk space before downloading additional models.
+2. Complete retrieval/grounding evaluation, including citation resolution/support and refusal behavior. A structurally valid 60-question plan-document smoke-test set exists, but it is not representative; include representative target documents and explicitly assess all 15 unanswerable queries before treating results as acceptance evidence.
+3. Validate memory and latency measurements on the target PC, including a 300-token answer and indexing-versus-chat responsiveness.
+4. Run the Windows dependency compatibility spike (Python 3.14 versus 3.13; Chroma, ONNX Runtime, PDF/OCR dependencies) and record the result.
+5. Compare Chroma with an embedded SQLite-based vector-store alternative for recall, RAM, query time, and bundle size.
+6. Decide the PDF extraction library and document its licensing implications.
+7. Complete the packaging spike: Tauri plus directory-based Python sidecar, install/start/stop, LocalAppData access, upgrade/uninstall, cold start, and antivirus/SmartScreen observations.
+8. Finalize Phase 0 artifacts: ADR-003 and ADR-005–009 as applicable, threat model, data-root contract, event-envelope draft, and evaluation-harness plan.
+9. Review and approve, amend, or reject the v1.3 proposals before they are treated as baseline decisions.
+
+Embedding benchmark readiness check — 2026-11-13
+- D: has approximately 80.1 GB free; storage capacity is sufficient for small comparison candidates.
+- The configured Ollama model store contains a manifest for nomic-embed-text; no BGE-small or other small embedding candidate was found in the scanned model library folders.
+- The Ollama processes are present, but a read-only request to http://127.0.0.1:11434 and `ollama list` failed with a Windows socket access-permission error in this execution environment.
+- The user then ran `ollama.exe serve` from interactive PowerShell; its log shows `Listening on 127.0.0.1:11434`, and the user confirmed `/api/version` and `ollama list` succeed there.
+- The Manus benchmark execution process still cannot reach that same localhost listener (curl connection refused; Ollama CLI reports socket access forbidden). No embedding benchmark was run and no model was downloaded.
+- Initial candidates selected for a smoke test: installed `nomic-embed-text:latest`, `qllama/bge-small-en-v1.5:latest` (37 MB registry listing), and `all-minilm:latest` (46 MB registry listing). Verified registry links and run commands are recorded in docs/phase0/embedding-benchmark.md.
+- Next action: pull the two small candidates and run the documented harness from the user's interactive Windows session where Ollama is accessible. This plan-only corpus is for a smoke test only; curate representative target documents before acceptance claims or a production embedding-model decision.
+
+Phase 0 exit is not yet met. Required decisions, embedding/retrieval evidence, dependency/vector-store checks, and installable packaging proof remain outstanding.
+
+
+Phase 0 Step 1 — repository and decision scaffolding — 2026-11-13
+- Initialized a local Git repository at D:\AgentSys. No commit has been made; all existing project documents and inputs remain unmodified and are currently untracked.
+- Added docs/adr/README.md and ADR-001 through ADR-009 stubs. Locked decisions are distinguished from proposals; ADR-003 records the user's Phi-4 Mini choice while keeping validation gaps explicit.
+- Added docs/phase0/dependency-lockfile-strategy.md with exact-pin/committed-lockfile policy and open tool/version choices for the compatibility spike.
+- Verified Git status using a command-scoped safe.directory setting. The workspace owner differs from the execution account, so Git's safety check blocks ordinary commands; no global Git configuration was changed.
+- No AgentSys application code, dependencies, or model files were added in this step.
+
+
+Phase 0 Step 2 — embedding evaluation harness — 2026-11-13
+- Added scripts/benchmark_embeddings.py, a Python standard-library-only harness for human-labeled JSONL datasets. It computes answerable-query Recall@5/10, indexing and query throughput, and sampled system-wide RAM; it does not write source text to results.
+- Added docs/phase0/embedding-benchmark.md describing dataset labels, run procedure, and interpretation caveats. The planned full retrieval set remains to be curated and reviewed.
+- Offline checks passed: CLI help, JSONL validation including an unanswerable case, and answerable-only Recall@1 on a temporary deterministic test fixture. No Ollama API request was made during validation.
+- No application dependencies or model files were installed/downloaded. Actual embedding measurements remain blocked by the earlier local Ollama API socket-permission failure.
+- Follow-up in Step 2: added Ollama version, exact model digest, and quantization metadata collection to each successful result when the local API is reachable; corrected the guide's copyable command placeholders.
+
+
+Phase 0 Step 3 — provisional retrieval dataset — 2026-11-13
+- Added samples/phase0_embedding_golden.jsonl with 15 curated passages from the AgentSys v1.3 planning documents and 60 questions: 45 answerable and 15 unanswerable.
+- Validation passed: 75 JSONL records; unique IDs; all relevant-document references resolve; counts match the planned 60-question / 15-unanswerable minimum; the multi_document label is used only where multiple gold passages are listed.
+- Reviewed the question/source labels against the planning passages and corrected category labels where a question had only one supporting passage.
+- Explicit limitation: this is a plan-document smoke-test corpus, not a representative acceptance set. It does not include representative personal files, email, OCR scans, or actual spreadsheets; spreadsheet-category queries test the ingestion requirements passage, not spreadsheet extraction. Do not use it alone to select a production embedding model or claim retrieval quality.
+- Updated docs/phase0/embedding-benchmark.md to describe this limitation. No Ollama API request, model download, or embedding measurement was performed; API access remains blocked by the Windows socket permission error recorded above.
+- Outstanding gate: make the local Ollama API accessible and verify exact candidate tags. Run a smoke test only after that gate; curate representative documents and review/approve their inclusion before acceptance benchmarking.
+
+
+Phase 0 Step 4 — Ollama API connectivity and candidate preparation — 2026-11-13
+- User started `ollama.exe serve` in interactive PowerShell. The attached log confirms it is listening on 127.0.0.1:11434 with Ollama 0.40.16; the user reports `/api/version` and `ollama list` both succeed from that session.
+- The benchmark execution process remains unable to connect to the user's localhost listener, so no model pull or benchmark was performed by this process. Run the next commands from the user's PowerShell session with the serve window left open.
+- The server log also reports malformed entries under the configured model store and a potentially incompatible `ggml-base.dll` earlier in PATH. These warnings did not prevent the version or tags endpoints from returning 200. Do not delete or modify model-store files based on the warnings alone; investigate if pulls or inference fail.
+- Selected two small comparison candidates from the Ollama Registry: `qllama/bge-small-en-v1.5:latest` and `all-minilm:latest`. Exact tags, registry links, and commands are documented in docs/phase0/embedding-benchmark.md. Neither model has been pulled yet.
+- Next action: pull the two candidates and run the documented three-model smoke test from the user's interactive PowerShell. Treat results as provisional because the current retrieval corpus is plan-document-only.
+
+
+Phase 0 Step 5 — v1.3.1 plan review and embedding smoke test in progress — 2026-11-13
+- Compared AgentSys_Product_Plan_v1_3_1.docx, AgentSys_Architecture_v1_3_1.docx, and AgentSys_Execution_Plan_v1_3_1.docx against v1.3. The v1.3.1 plans add hardware and round-one benchmark evidence, keep Phi-4 Mini interim rather than locked, and disclose several measurement defects. Source DOCX files were not changed.
+- The user's attached PowerShell output confirms successful pulls of `qllama/bge-small-en-v1.5:latest` and `all-minilm:latest`; the embedding harness then began its three-model, 15-passage/60-query run. The user reports it is still running. The attachment ends at the first Nomic model run, so no embedding results have been assessed; do not start a competing inference run.
+- Inspected later `files/bench2_results.jsonl`: it contains three successful models plus a 404 for `qwen3.5:2b`; round-two generation rates differ materially from round one. The installed inventory's small tag is `qwen3.5:2b-unsloth`, so the intended 2B candidate tag needs resolution. `bench2.py` also calculates `cold_prefill_tps_*` from prompt tokens divided by TTFT instead of its separately computed prompt-evaluation rate; do not treat that metric as pure prefill throughput until corrected/relabelled.
+- Review findings saved in docs/phase0/AgentSys_v1_3_1_review.md. Key issues: reconcile the 1,800-token target with the architecture budget that reaches 1,980; explain the 300-token latency arithmetic; align run counts and full Recall@5/10, throughput, and RAM gates; refresh status entries that still say repo/ADR work and embedding work are not started.
+- The plan's supported-Windows-build recommendation is not yet actionable on the confirmed i7-4790S: Microsoft ended Windows 11 22H2 Home/Pro servicing in 2024, and the 4th-generation CPU is absent from Microsoft's supported Intel list. Treat OS/hardware supportability as a release decision gate, not merely a UI warning.
+- v1.3.1 is reviewed but not treated as a fully reconciled Phase 0 baseline. ADR-003 remains open; the plan-derived corpus remains smoke-test-only until representative user documents and grounding/refusal evaluation are completed.
+
+
+Phase 0 Step 6 — v1.3.2 comparison — 2026-11-13
+- Compared the Product Plan, Architecture, and Execution Plan v1.3.2 documents with v1.3.1. Saved the read-only comparison to docs/phase0/AgentSys_v1_3_2_comparison.md. No source plan or ADR was edited.
+- Main change: round-two chat-model speeds are treated as invalid for ranking because the machine was contended; qualitative loop/cache findings remain. The clean-versus-typical-desktop measurement protocol and proposed resource-pressure guard are added. Phi-4 Mini remains interim leader; ADR-003 remains open.
+- Workspace check found the described `bench2.py` v2.1 is not present: both local copies are the earlier identical script, with no `--force`, CPU load/clock snapshot, or busy-machine refusal. Obtain/verify the v2.1 script before executing the v1.3.2 Round 3 protocol.
+- The user reports the separate embedding benchmark console is still running. It was not inspected, changed, or interrupted during this comparison. Its results remain pending.
+- Follow-up review points: clarify the 10 GB clean-run requirement versus the proposed model-size-plus-3-GB load guard; mark or remove the superseded Round 2 command that still uses the obsolete `qwen3.5:2b` tag in a future authorized plan edit; refresh the stale embedding-status row after the current run completes.
+
+
+Benchmark runtime check — 2026-11-13 20:11
+- Read-only snapshot found Python PID 2484 started at 20:02:30; another Python PID 9652 started at 14:47:03. The execution environment was denied access to process command lines, so the exact script-to-PID mapping is unconfirmed.
+- `files/bench2_results.jsonl` remained 1,982 bytes with last write 18:06:44, and `.work/embedding-benchmark-results.jsonl` remained 0 bytes with last write 14:47:03. Neither changed during the 10-second observation.
+- A `llama-server` process (PID 2332) was active with about 8.26 GB working set; its CPU time increased about 22.6 seconds over 10 wall seconds. This may represent the current inference or another model workload; the process could not be identified conclusively.
+- ETA cannot be confirmed from this snapshot. If the 20:02 Python process is the four-model `bench2.py` run, the plan's nominal estimate is about 10 minutes per model (~40 minutes total); at the 20:11 check, roughly 30 minutes would remain if it continues normally. The active model workload and absent output update make that estimate uncertain. No process was stopped or signalled.
+
+Older embedding benchmark recheck — 2026-11-13 20:16
+- Rechecked Python PID 9652, started at 14:47:03. It was still running; its CPU time remained 5.47 seconds across an 8-second interval (working set about 28.8 MB).
+- `.work/embedding-benchmark-results.jsonl` remained empty (0 bytes), with last write still 14:47:03. This provides no evidence of benchmark progress, so completion time cannot be estimated; the process may be stalled or waiting. No process was stopped or signalled.
+
+Benchmark status follow-up — 2026-11-13 20:18
+- The user-provided llama-server log shows a text-generation task actively processing (prompt processing at 37.48 tokens/s; generation at about 6 tokens/s, 134 tokens generated at the shown point). This confirms server-side generation activity but does not identify PID 9652 or prove the embedding benchmark is advancing; the log shows sampler/generation activity, unlike an embedding request.
+- A fresh read-only check still found Python PID 9652 (started 14:47:03) present with CPU time 5.52 seconds and `.work/embedding-benchmark-results.jsonl` empty (0 bytes; unchanged since 14:47:03). No reliable completion ETA for that embedding process. Nothing was stopped or signalled.
+
+Embedding smoke-test significance — 2026-11-13 20:35
+- The 15-passage/60-question plan-document corpus is a smoke test only. Even completed results are preliminary and insufficient by themselves for a production embedding-model decision; representative target documents and broader retrieval/grounding evaluation are still required.
+- The older Python process started at 14:47 has now been running for more than six hours with its result file empty at the latest checks. Its identity and cause of delay remain unconfirmed; the available llama-server generation log does not establish that the embedding benchmark is progressing. No process was stopped or signalled, and no model/architecture decision was changed.
+
+Product-goal clarification — 2026-11-13 20:42
+- User clarified the primary goal: an AI agent with its own polished chat UI, connected to local Ollama models and occasionally to cloud models.
+- This clarifies evaluation emphasis toward chat experience, agent behavior, local/cloud model routing, reliability, latency, and privacy/consent boundaries. Document retrieval/grounding evaluation is relevant if document Q&A or personal-knowledge retrieval is in scope, but is not implied by the UI-and-agent goal alone.
+- This note does not change architecture or model-selection decisions. Phi-4 Mini remains the user's provisional chat-model choice; the existing embedding smoke test remains preliminary and has not produced results.
+
+Authorized stop attempt — 2026-11-13 20:50
+- User authorized stopping only the older Python PID 9652. The first safeguard refused due to a start-time comparison mismatch and did not stop anything; a fresh identity check confirmed PID 9652 was Python started at 14:47:03.
+- The subsequent Stop-Process request for that exact PID was denied by Windows with “Access is denied.” A verification check confirms PID 9652 is still running; `.work/embedding-benchmark-results.jsonl` remains empty (0 bytes, last write 14:47:03). No other process was targeted and no forced-stop or privilege escalation was attempted.
+
+Phase 0 Step 7 — chat prototype (app/) built and verified — 2026-11-13
+- Per the 20:42 product-goal clarification, built the first running chat-agent prototype in app/.
+- app/backend: Python 3.12 + FastAPI (fastapi 0.115.12, uvicorn 0.34.0, httpx 0.28.1, exact pins per the lockfile policy). SSE chat endpoint streams token deltas from Ollama /api/chat; client disconnect (Stop button) persists the partial answer; Ollama outages return user-presentable errors. SQLite persistence (WAL) under %LOCALAPPDATA%\AgentSys\prototype\agentsys.db per ADR-001's data-root rule (AGENTSYS_DATA_ROOT override). Model listing filters embedding-only tags and flags ":cloud" models.
+- app/frontend: React 18 + Vite 5 (all versions pinned in package.json). Chat UI with streaming, auto-scroll pinning, markdown rendering (GFM, code highlighting, copy buttons), model picker grouping local vs Ollama-cloud models, Stop button while streaming, per-message tok/s and elapsed stats from Ollama's final chunk, conversation sidebar with delete, and an Ollama status indicator. `npm run build` (tsc + vite) passes clean.
+- Verified end to end in this session: Ollama 0.40.16 API is now reachable (the earlier socket-permission blocker is gone); /api/health, /api/models (28 chat-capable: 25 local + 3 Ollama cloud), conversation CRUD, and streaming chat with phi4-mini:4b (warm reply ~2 s, ~5 tok/s; cold start ~26 s consistent with round-one benchmark). UI tested in-browser: send, stream, stats footer, conversation switching, delete.
+- Prototype decisions to reconcile with the plans (do not treat as baseline): this uses a plain Python web backend + browser UI instead of the planned Tauri shell and Python 3.13/3.14 sidecar (ADR-006 spike still open); no cloud adapter logic yet (Ollama cloud models appear in the picker, routed through the same local Ollama endpoint); no tool/agent loop yet (ADR-004 policy engine not implemented).
+- Running the prototype: `python -m uvicorn main:app --port 8000` in app/backend, `npm run dev` in app/frontend, open http://localhost:5173. Initial git commit made this step (first commit; planning documents included unmodified).

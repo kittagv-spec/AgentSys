@@ -1,0 +1,4 @@
+# AgentSys prototype backend — exact pins per docs/phase0/dependency-lockfile-strategy.md
+fastapi==0.115.12
+uvicorn==0.34.0
+httpx==0.28.1

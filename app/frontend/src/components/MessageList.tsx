@@ -1,0 +1,51 @@
+import type { Message } from "../types";
+import { Markdown } from "./Markdown";
+
+function Stats({ message }: { message: Message }) {
+  const s = message.stats;
+  if (!s || message.role !== "assistant") return null;
+  const bits: string[] = [];
+  if (s.tokens_per_s) bits.push(`${s.tokens_per_s.toFixed(1)} tok/s`);
+  if (s.elapsed_s) bits.push(`${s.elapsed_s.toFixed(1)}s`);
+  if (s.output_tokens) bits.push(`${s.output_tokens} tokens`);
+  if (!bits.length) return null;
+  return (
+    <div className="msg-stats">
+      {bits.join(" · ")}
+      {s.stopped ? " · stopped" : ""}
+    </div>
+  );
+}
+
+export function MessageList({
+  messages,
+  streaming,
+  error,
+}: {
+  messages: Message[];
+  streaming: boolean;
+  error: string | null;
+}) {
+  if (messages.length === 0 && !streaming) {
+    return (
+      <div className="empty-state">
+        <h1>How can I help today?</h1>
+        <p>Runs entirely on your machine via Ollama — nothing leaves it unless a cloud model is selected.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="messages">
+      {messages.map((m) => (
+        <div key={m.id} className={`msg ${m.role}`}>
+          <div className="msg-body">
+            {m.role === "assistant" ? <Markdown text={m.content} /> : m.content}
+          </div>
+          <Stats message={m} />
+        </div>
+      ))}
+      {streaming && <div className="typing-cursor" aria-hidden="true" />}
+      {error && <div className="stream-error">⚠ {error}</div>}
+    </div>
+  );
+}
