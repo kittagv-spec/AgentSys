@@ -185,7 +185,8 @@ async def chat(body: ChatIn) -> StreamingResponse:
 # prompted JSON tool protocol — the same approach as the Phase 0 benchmark,
 # which measured 100% JSON validity and tool selection for phi4-mini.
 
-from tools import TOOLS, allowed_roots, execute, ollama_tool_specs
+from tools import (TOOLS, allowed_roots, execute, ollama_tool_specs,
+                   add_root, remove_root)
 
 MAX_AGENT_STEPS = 6          # bounded: max tool calls per run
 TOOL_RESULT_PREVIEW = 300    # chars shown in the UI chip tooltip
@@ -287,6 +288,34 @@ async def tools_info() -> dict[str, Any]:
         "roots": [str(r) for r in allowed_roots()],
         "max_steps": MAX_AGENT_STEPS,
     }
+
+
+class ScopeIn(BaseModel):
+    path: str = Field(min_length=1)
+
+
+@app.get("/api/scope")
+async def get_scope() -> dict[str, Any]:
+    """Which folders the file tools may read."""
+    return {"roots": [str(r) for r in allowed_roots()]}
+
+
+@app.post("/api/scope")
+async def approve_scope(body: ScopeIn) -> dict[str, Any]:
+    try:
+        roots = add_root(body.path)
+    except ToolError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"roots": [str(r) for r in roots]}
+
+
+@app.delete("/api/scope")
+async def revoke_scope(body: ScopeIn) -> dict[str, Any]:
+    try:
+        roots = remove_root(body.path)
+    except ToolError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"roots": [str(r) for r in roots]}
 
 
 @app.post("/api/agent")

@@ -1,5 +1,43 @@
+import { useState } from "react";
 import type { Message, ToolStep } from "../types";
 import { Markdown } from "./Markdown";
+
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  const doCopy = () => {
+    const mark = () => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1200);
+    };
+    // Clipboard API first; hidden-textarea fallback for restricted contexts.
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(mark).catch(() => fallbackCopy(text, mark));
+    } else {
+      fallbackCopy(text, mark);
+    }
+  };
+  return (
+    <button type="button" className="msg-copy" onClick={doCopy} aria-label="Copy message">
+      {copied ? "Copied" : "Copy"}
+    </button>
+  );
+}
+
+function fallbackCopy(text: string, done: () => void) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand("copy");
+    done();
+  } catch {
+    /* clipboard unavailable */
+  }
+  ta.remove();
+}
 
 function Stats({ message }: { message: Message }) {
   const s = message.stats;
@@ -71,6 +109,7 @@ export function MessageList({
           {m.role === "assistant" && <ToolChips steps={m.steps} />}
           <div className="msg-body">
             {m.role === "assistant" ? <Markdown text={m.content} /> : m.content}
+            {m.content && <CopyButton text={m.content} />}
           </div>
           <Stats message={m} />
           <div className="msg-stamp">{formatStamp(m.created_at)}</div>

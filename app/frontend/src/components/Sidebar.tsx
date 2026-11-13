@@ -15,6 +15,7 @@ export function Sidebar({
   onSelect,
   onNewChat,
   onDelete,
+  onExport,
 }: {
   conversations: ConversationSummary[];
   activeId: string | null;
@@ -22,6 +23,7 @@ export function Sidebar({
   onSelect: (id: string) => void;
   onNewChat: () => void;
   onDelete: (id: string) => void;
+  onExport: (id: string) => void;
 }) {
   return (
     <aside className="sidebar">
@@ -46,6 +48,18 @@ export function Sidebar({
           >
             <div className="conversation-title">{c.title}</div>
             <div className="conversation-meta">{relativeTime(c.updated_at * 1000)}</div>
+            <button
+              type="button"
+              className="conversation-export"
+              aria-label="Export conversation"
+              title="Export as Markdown"
+              onClick={(e) => {
+                e.stopPropagation();
+                onExport(c.id);
+              }}
+            >
+              ⭳
+            </button>
             <button
               type="button"
               className="conversation-delete"

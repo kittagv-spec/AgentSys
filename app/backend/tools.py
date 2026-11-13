@@ -20,21 +20,85 @@ MAX_LIST_ENTRIES = 200
 MAX_READ_BYTES = 32 * 1024
 MAX_TOOL_RESULT_CHARS = 8_000  # cap what is fed back into the model context
 
+DEFAULT_ROOT = Path(r"D:\AgentSys")
+
 
 class ToolError(Exception):
     """User-presentable tool failure (e.g. path outside approved scope)."""
 
 
+def _scope_file() -> Path:
+    """Approved-folder list, persisted under the ADR-001 data root."""
+    base = os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))
+    p = Path(base) / "AgentSys" / "prototype" / "tool_scope.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _load_saved_roots() -> list[Path]:
+    import json
+    try:
+        data = json.loads(_scope_file().read_text(encoding="utf-8"))
+        return [Path(p) for p in data.get("roots", []) if isinstance(p, str) and p.strip()]
+    except (OSError, ValueError):
+        return []
+
+
+def _save_roots(roots: list[Path]) -> None:
+    import json
+    _scope_file().write_text(
+        json.dumps({"roots": [str(r) for r in roots]}, indent=2), encoding="utf-8")
+
+
+def _current_saved() -> list[Path]:
+    """Saved roots, seeding the file's implicit default on first edit."""
+    if _scope_file().exists():
+        return _load_saved_roots()
+    resolved = DEFAULT_ROOT.resolve()
+    return [resolved] if resolved.is_dir() else []
+
+
+def add_root(path_str: str) -> list[Path]:
+    """Approve a folder for the file tools (user action, persisted)."""
+    if os.environ.get("AGENTSYS_TOOL_ROOTS"):
+        raise ToolError("The tool scope is fixed by AGENTSYS_TOOL_ROOTS; "
+                        "unset that variable to manage folders in the UI.")
+    p = Path(path_str.strip()).resolve()
+    if not path_str.strip():
+        raise ToolError("A folder path is required.")
+    if not p.is_dir():
+        raise ToolError(f"'{p}' does not exist or is not a folder.")
+    saved = _current_saved()
+    if p not in saved:
+        saved.append(p)
+        _save_roots(saved)
+    return [r for r in saved if r.is_dir()]
+
+
+def remove_root(path_str: str) -> list[Path]:
+    """Revoke a folder's approval (user action, persisted)."""
+    if os.environ.get("AGENTSYS_TOOL_ROOTS"):
+        raise ToolError("The tool scope is fixed by AGENTSYS_TOOL_ROOTS; "
+                        "unset that variable to manage folders in the UI.")
+    p = Path(path_str.strip()).resolve()
+    saved = [r for r in _current_saved() if r != p]
+    _save_roots(saved)
+    return [r for r in saved if r.is_dir()]
+
+
 def allowed_roots() -> list[Path]:
+    """Effective read scope: env override > saved list > default."""
     raw = os.environ.get("AGENTSYS_TOOL_ROOTS")
     if raw:
         candidates = [Path(part.strip()) for part in raw.split(os.pathsep) if part.strip()]
+    elif _scope_file().exists():
+        candidates = _load_saved_roots()
     else:
-        candidates = [Path(r"D:\AgentSys")]
+        candidates = [DEFAULT_ROOT]
     roots = []
     for c in candidates:
         try:
-            resolved = c.resolve()
+            resolved = c.expanduser().resolve()
             if resolved.is_dir():
                 roots.append(resolved)
         except OSError:

@@ -50,6 +50,23 @@ export const api = {
     fetch(`${API_BASE}/api/conversations/${id}`, { method: "DELETE" }).then((r) =>
       jsonOrThrow<{ ok: boolean }>(r)),
 
+  getScope: (): Promise<{ roots: string[] }> =>
+    fetch(`${API_BASE}/api/scope`).then((r) => jsonOrThrow<{ roots: string[] }>(r)),
+
+  addScopeRoot: (path: string): Promise<{ roots: string[] }> =>
+    fetch(`${API_BASE}/api/scope`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    }).then((r) => jsonOrThrow<{ roots: string[] }>(r)),
+
+  removeScopeRoot: (path: string): Promise<{ roots: string[] }> =>
+    fetch(`${API_BASE}/api/scope`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    }).then((r) => jsonOrThrow<{ roots: string[] }>(r)),
+
   /** POST /agent (chat + bounded tool loop) with SSE streaming. */
   async agentStream(
     body: { conversation_id: string; model: string; content: string },

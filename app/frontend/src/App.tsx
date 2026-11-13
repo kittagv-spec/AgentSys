@@ -80,6 +80,44 @@ export default function App() {
     [activeId, newChat, refreshConversations],
   );
 
+  /** Export one conversation as a Markdown download (raw content + stamps). */
+  const exportConversation = useCallback((id: string) => {
+    api.getConversation(id).then(({ conversation, messages }) => {
+      const fmt = (ts: number) =>
+        new Date(ts * 1000).toLocaleString(undefined, {
+          day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
+        });
+      const lines: string[] = [
+        `# ${conversation.title}`,
+        "",
+        `_Exported from AgentSys — ${fmt(Date.now() / 1000)}_`,
+        "",
+      ];
+      for (const m of messages) {
+        const who = m.role === "user" ? "You" : "AgentSys";
+        lines.push(`## ${who} — ${fmt(m.created_at)}`, "");
+        lines.push(m.content || "_(no text)_", "");
+        if (m.role === "assistant" && m.stats) {
+          const bits: string[] = [];
+          if (m.stats.tokens_per_s) bits.push(`${m.stats.tokens_per_s.toFixed(1)} tok/s`);
+          if (m.stats.elapsed_s) bits.push(`${m.stats.elapsed_s.toFixed(1)} s`);
+          if (m.stats.output_tokens) bits.push(`${m.stats.output_tokens} tokens`);
+          if (m.stats.steps?.length) bits.push(`${m.stats.steps.length} tool step(s)`);
+          if (bits.length) lines.push(`_${bits.join(" · ")}_`, "");
+        }
+      }
+      const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${conversation.title.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 60) || "conversation"}.md`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }).catch((e) => setError(String(e.message ?? e)));
+  }, []);
+
   // Keep pinned-to-bottom scrolling during streams.
   useEffect(() => {
     const el = scrollRef.current;
@@ -206,6 +244,35 @@ export default function App() {
   const onStopRef = useRef(stop);
   onStopRef.current = stop;
 
+  // -- folder scope modal ------------------------------------------------
+  const [scopeOpen, setScopeOpen] = useState(false);
+  const [scopeRoots, setScopeRoots] = useState<string[]>([]);
+  const [scopePath, setScopePath] = useState("");
+  const [scopeError, setScopeError] = useState<string | null>(null);
+
+  const openScope = useCallback(() => {
+    setScopeError(null);
+    setScopePath("");
+    api.getScope()
+      .then((r) => setScopeRoots(r.roots))
+      .catch((e) => setScopeError(String(e.message ?? e)));
+    setScopeOpen(true);
+  }, []);
+
+  const addScope = useCallback(() => {
+    const p = scopePath.trim();
+    if (!p) return;
+    api.addScopeRoot(p)
+      .then((r) => { setScopeRoots(r.roots); setScopePath(""); setScopeError(null); })
+      .catch((e) => setScopeError(String(e.message ?? e)));
+  }, [scopePath]);
+
+  const removeScope = useCallback((p: string) => {
+    api.removeScopeRoot(p)
+      .then((r) => setScopeRoots(r.roots))
+      .catch((e) => setScopeError(String(e.message ?? e)));
+  }, []);
+
   return (
     <div className="app">
       <Sidebar
@@ -215,6 +282,7 @@ export default function App() {
         onSelect={openConversation}
         onNewChat={newChat}
         onDelete={deleteConversation}
+        onExport={exportConversation}
       />
       <main className="main">
         <header className="topbar">
@@ -245,6 +313,9 @@ export default function App() {
               )}
             </select>
           </div>
+          <button type="button" className="scope-btn" onClick={openScope} title="Manage folders the agent may read">
+            ⚙ Folders
+          </button>
         </header>
         <div
           className="scroll"
@@ -257,6 +328,39 @@ export default function App() {
           <MessageList messages={messages} streaming={streaming} error={error} />
         </div>
         <Composer disabled={!model} streaming={streaming} onSend={send} onStop={stop} />
+        {scopeOpen && (
+          <div className="modal-overlay" onClick={() => setScopeOpen(false)}>
+            <div className="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Approved folders">
+              <div className="modal-head">
+                <h2>Approved folders</h2>
+                <button type="button" className="modal-close" onClick={() => setScopeOpen(false)} aria-label="Close">×</button>
+              </div>
+              <p className="modal-sub">
+                The agent can list and read files in these folders — read-only, never writes.
+              </p>
+              <ul className="scope-list">
+                {scopeRoots.length === 0 && <li className="scope-empty">No folders approved — file tools are unavailable.</li>}
+                {scopeRoots.map((r) => (
+                  <li key={r}>
+                    <span className="scope-path">{r}</span>
+                    <button type="button" onClick={() => removeScope(r)} aria-label={`Revoke ${r}`}>✕</button>
+                  </li>
+                ))}
+              </ul>
+              <div className="scope-add">
+                <input
+                  value={scopePath}
+                  onChange={(e) => setScopePath(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && addScope()}
+                  placeholder="D:\Some\Folder"
+                  spellCheck={false}
+                />
+                <button type="button" onClick={addScope} disabled={!scopePath.trim()}>Add</button>
+              </div>
+              {scopeError && <div className="modal-error">⚠ {scopeError}</div>}
+            </div>
+          </div>
+        )}
       </main>
     </div>
   );
