@@ -62,7 +62,7 @@ export function Composer({
         )}
       </div>
       <div className="composer-hint">
-        Enter to send · Shift+Enter for a new line · replies are generated locally by Ollama
+        Enter to send · Shift+Enter for a new line · agent can read approved folders (read-only, max 6 tool steps)
       </div>
     </div>
   );

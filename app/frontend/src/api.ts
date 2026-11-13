@@ -50,17 +50,19 @@ export const api = {
     fetch(`${API_BASE}/api/conversations/${id}`, { method: "DELETE" }).then((r) =>
       jsonOrThrow<{ ok: boolean }>(r)),
 
-  /** POST /chat with SSE streaming. onEvent receives parsed stream events. */
-  async chatStream(
+  /** POST /agent (chat + bounded tool loop) with SSE streaming. */
+  async agentStream(
     body: { conversation_id: string; model: string; content: string },
     handlers: {
       onDelta: (text: string) => void;
-      onDone: (stats: Record<string, number>) => void;
+      onToolStart: (name: string, args: Record<string, unknown>) => void;
+      onToolEnd: (name: string, ok: boolean, summary: string, durationMs: number) => void;
+      onDone: (stats: Record<string, unknown>) => void;
       onError: (detail: string) => void;
     },
     signal: AbortSignal,
   ): Promise<void> {
-    const res = await fetch(`${API_BASE}/api/chat`, {
+    const res = await fetch(`${API_BASE}/api/agent`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -90,9 +92,19 @@ export const api = {
               type: string;
               content?: string;
               detail?: string;
-              stats?: Record<string, number>;
+              stats?: Record<string, unknown>;
+              name?: string;
+              args?: Record<string, unknown>;
+              ok?: boolean;
+              summary?: string;
+              duration_ms?: number;
             };
             if (event.type === "delta" && event.content) handlers.onDelta(event.content);
+            else if (event.type === "tool_start" && event.name)
+              handlers.onToolStart(event.name, event.args ?? {});
+            else if (event.type === "tool_end" && event.name)
+              handlers.onToolEnd(event.name, !!event.ok, event.summary ?? "",
+                                 event.duration_ms ?? 0);
             else if (event.type === "done") handlers.onDone(event.stats ?? {});
             else if (event.type === "error") handlers.onError(event.detail ?? "Unknown error");
           } catch {

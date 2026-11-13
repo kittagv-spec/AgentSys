@@ -1,4 +1,4 @@
-import type { Message } from "../types";
+import type { Message, ToolStep } from "../types";
 import { Markdown } from "./Markdown";
 
 function Stats({ message }: { message: Message }) {
@@ -28,6 +28,24 @@ function formatStamp(epochSeconds: number): string {
   });
 }
 
+function ToolChips({ steps }: { steps?: ToolStep[] }) {
+  if (!steps?.length) return null;
+  return (
+    <div className="tool-chips">
+      {steps.map((s, i) => (
+        <span
+          key={i}
+          className={`tool-chip ${s.ok === false ? "fail" : ""}`}
+          title={`${s.name}(${JSON.stringify(s.args ?? {})})${s.summary ? `\n→ ${s.summary}` : ""}`}
+        >
+          🔧 {s.name}
+          {s.ok === false ? " ✗" : s.duration_ms ? ` ✓ ${s.duration_ms}ms` : ""}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 export function MessageList({
   messages,
   streaming,
@@ -42,6 +60,7 @@ export function MessageList({
       <div className="empty-state">
         <h1>How can I help today?</h1>
         <p>Runs entirely on your machine via Ollama — nothing leaves it unless a cloud model is selected.</p>
+        <p className="empty-sub">The agent can check the time and list or read files in approved folders (read-only).</p>
       </div>
     );
   }
@@ -49,6 +68,7 @@ export function MessageList({
     <div className="messages">
       {messages.map((m) => (
         <div key={m.id} className={`msg ${m.role}`}>
+          {m.role === "assistant" && <ToolChips steps={m.steps} />}
           <div className="msg-body">
             {m.role === "assistant" ? <Markdown text={m.content} /> : m.content}
           </div>

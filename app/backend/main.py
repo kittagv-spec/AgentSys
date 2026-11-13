@@ -177,6 +177,234 @@ async def chat(body: ChatIn) -> StreamingResponse:
 # The UI is served independently (AgentSysStart.bat runs a static file server on
 # port 8176 against app/frontend/dist), so this backend exposes the API only.
 
+# -- agent loop (read-only tools, deterministic — ADR-004) ----------------------
+#
+# phi4-mini's Ollama template renders tool definitions only from a system
+# message field, so the native `tools` API parameter is silently ignored for
+# this model (verified against Ollama 0.40.16). The agent loop therefore uses a
+# prompted JSON tool protocol — the same approach as the Phase 0 benchmark,
+# which measured 100% JSON validity and tool selection for phi4-mini.
+
+from tools import TOOLS, allowed_roots, execute, ollama_tool_specs
+
+MAX_AGENT_STEPS = 6          # bounded: max tool calls per run
+TOOL_RESULT_PREVIEW = 300    # chars shown in the UI chip tooltip
+
+# Deterministic tool gate (ADR-004: the backend authorizes tool use).
+# phi4-mini reliably over-calls tools when they are offered for casual chat
+# (adds ~10-15 s of latency), so tools are only offered for requests that
+# plausibly need them. Broaden this heuristic deliberately over time.
+import re
+_TOOL_HINTS = re.compile(
+    r"(?i)\b(time|date|today|current|now|day\b|file|files|folder|folders|"
+    r"director(y|ies)|dir\b|read|opens?\b|lists?\b|contents?|size|sizes|"
+    r"count|how many|scan|find\b|show\b|check\b|summarize|summary|"
+    r"tools?\b|paths?\b|\.[a-z]{2,4}\b)")
+
+
+def _wants_tools(content: str) -> bool:
+    return bool(_TOOL_HINTS.search(content))
+
+
+class AgentIn(BaseModel):
+    conversation_id: str
+    model: str
+    content: str = Field(min_length=1)
+
+
+def _build_tool_system_prompt() -> str:
+    lines = ["You are AgentSys, a local Windows assistant. You can call these tools:"]
+    for spec in ollama_tool_specs():
+        fn = spec["function"]
+        lines.append(f'- {fn["name"]}: {fn["description"]} '
+                     f'Arguments JSON schema: {json.dumps(fn["parameters"])}')
+    lines += [
+        "",
+        f"Approved folders: {', '.join(str(r) for r in allowed_roots()) or 'none'}.",
+        "When the user mentions a file or folder inside an approved folder, use that "
+        "folder-relative path (for example 'app\\backend'), not a guessed absolute path.",
+        'To call a tool, reply with ONLY a single JSON object '
+        '{"tool": "<name>", "arguments": {...}} and no other text.',
+        "After you are given the tool results, give the final answer in normal prose.",
+        "Call a tool ONLY when the request clearly needs it: current date/time, "
+        "listing a folder, or reading a file in the approved scope. For greetings, "
+        "small talk, opinions, or anything you already know, reply directly with "
+        "normal prose and do NOT call any tool.",
+        "If a tool result reports an error (for example a path outside the approved "
+        "folders), explain that limitation to the user in plain language.",
+    ]
+    return "\n".join(lines)
+
+
+def _extract_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
+    """Parse a {"tool": ..., "arguments": ...} JSON object out of model text."""
+    s = text.strip()
+    if s.startswith("```"):
+        s = s.strip("`").strip()
+        if s.lower().startswith("json"):
+            s = s[4:].strip()
+    if not s.startswith("{"):
+        return None
+    depth = 0
+    end = -1
+    in_str = False
+    escaped = False
+    for i, ch in enumerate(s):
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                end = i
+                break
+    if end == -1:
+        return None
+    try:
+        obj = json.loads(s[:end + 1])
+    except ValueError:
+        return None
+    if isinstance(obj, dict) and obj.get("tool") in TOOLS:
+        args = obj.get("arguments")
+        return str(obj["tool"]), args if isinstance(args, dict) else {}
+    return None
+
+
+@app.get("/api/tools")
+async def tools_info() -> dict[str, Any]:
+    """Transparency endpoint: which tools exist and which folders are readable."""
+    return {
+        "tools": [{"name": name, "description": spec["description"]}
+                  for name, spec in TOOLS.items()],
+        "roots": [str(r) for r in allowed_roots()],
+        "max_steps": MAX_AGENT_STEPS,
+    }
+
+
+@app.post("/api/agent")
+async def agent(body: AgentIn) -> StreamingResponse:
+    """Agent loop: chat plus bounded, backend-authorized tool use (ADR-004).
+
+    Events: start, delta, tool_start, tool_end, done, error.
+    While a turn looks like a tool-call JSON it is buffered (not streamed);
+    once it parses as a tool call it is executed and never shown as answer text.
+    """
+    conv = store.get_conversation(body.conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+
+    store.add_message(body.conversation_id, "user", body.content)
+    base_messages = _history(body.conversation_id)
+    started = time.monotonic()
+    tools_enabled = _wants_tools(body.content)
+    system_prompt = _build_tool_system_prompt() if tools_enabled else None
+
+    async def stream() -> AsyncIterator[str]:
+        parts: list[str] = []   # final answer text only (tool-call JSON excluded)
+        steps: list[dict[str, Any]] = []
+        yield sse({"type": "start"})
+        try:
+            messages: list[dict[str, Any]] = (
+                ([{"role": "system", "content": system_prompt}] if system_prompt else [])
+                + list(base_messages))
+            final: dict[str, Any] = {}
+            for iteration in range(MAX_AGENT_STEPS + 1):
+                iter_parts: list[str] = []
+                streamed = 0  # chars of this turn already sent as deltas
+                async for chunk in client.stream_chat(model=body.model,
+                                                      messages=messages):
+                    delta = (chunk.get("message") or {}).get("content") or ""
+                    if not delta:
+                        if chunk.get("done"):
+                            final = chunk
+                        continue
+                    iter_parts.append(delta)
+                    joined = "".join(iter_parts)
+                    lead = joined.lstrip()
+                    if streamed == 0 and (lead.startswith("{") or lead.startswith("```")):
+                        if chunk.get("done"):
+                            final = chunk
+                        continue  # looks like a tool call — keep buffering
+                    if streamed == 0:
+                        yield sse({"type": "delta", "content": joined})
+                        streamed = len(joined)
+                    elif len(joined) > streamed:
+                        yield sse({"type": "delta", "content": joined[streamed:]})
+                        streamed = len(joined)
+                    if chunk.get("done"):
+                        final = chunk
+                # reader exhausted without break — keep `final` from the done chunk
+
+                text = "".join(iter_parts)
+                call = _extract_tool_call(text) if iteration < MAX_AGENT_STEPS else None
+                if call is None:
+                    if streamed < len(text):  # buffered turn turned out to be an answer
+                        yield sse({"type": "delta", "content": text[streamed:]})
+                    parts.append(text)
+                    break  # answer complete
+
+                name, args = call
+                t0 = time.monotonic()
+                result, ok = await asyncio.to_thread(execute, name, args)
+                duration_ms = int((time.monotonic() - t0) * 1000)
+                step = {"name": name, "args": args, "ok": ok,
+                        "duration_ms": duration_ms,
+                        "summary": result[:TOOL_RESULT_PREVIEW]}
+                steps.append(step)
+                yield sse({"type": "tool_start", "name": name, "args": args})
+                yield sse({"type": "tool_end", "name": name, "ok": ok,
+                           "duration_ms": duration_ms,
+                           "summary": result[:TOOL_RESULT_PREVIEW]})
+                messages.append({"role": "assistant", "content": text})
+                messages.append({"role": "user",
+                                 "content": f"[Tool result for {name}, ok={ok}]\n{result}"})
+                # loop continues: next iteration produces the final answer
+
+            content = "".join(parts)
+            eval_count = final.get("eval_count") or 0
+            eval_duration = final.get("eval_duration") or 0
+            stats: dict[str, Any] = {"elapsed_s": round(time.monotonic() - started, 2)}
+            if eval_count and eval_duration:
+                stats["output_tokens"] = eval_count
+                stats["tokens_per_s"] = round(eval_count / (eval_duration / 1e9), 2)
+            if final.get("prompt_eval_count"):
+                stats["prompt_tokens"] = final["prompt_eval_count"]
+            if steps:
+                stats["steps"] = steps
+
+            saved = store.add_message(body.conversation_id, "assistant", content,
+                                      model=body.model, stats=stats)
+            yield sse({"type": "done", "message_id": saved["id"], "stats": stats})
+        except asyncio.CancelledError:
+            content = "".join(parts)
+            if content or steps:
+                stats = {"elapsed_s": round(time.monotonic() - started, 2), "stopped": True}
+                if steps:
+                    stats["steps"] = steps
+                store.add_message(body.conversation_id, "assistant", content,
+                                  model=body.model, stats=stats)
+            raise
+        except OllamaError as exc:
+            if "".join(parts):
+                store.add_message(body.conversation_id, "assistant", "".join(parts),
+                                  model=body.model, stats={"stopped": True})
+            yield sse({"type": "error", "detail": str(exc)})
+        except Exception as exc:  # noqa: BLE001 — surfaced as a generic failure
+            yield sse({"type": "error", "detail": f"Unexpected backend error: {exc}"})
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
 def main() -> None:  # pragma: no cover — convenience launcher
     import os
     import uvicorn

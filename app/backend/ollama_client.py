@@ -71,16 +71,22 @@ class OllamaClient:
         self,
         *,
         model: str,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
         keep_alive: str = "30m",
     ) -> AsyncIterator[dict[str, Any]]:
-        """Yield incremental chat chunks; the final item carries Ollama's stats."""
+        """Yield incremental chat chunks; the final item carries Ollama's stats.
+
+        Chunks may carry message.tool_calls when the model proposes tool use.
+        """
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
             "stream": True,
             "keep_alive": keep_alive,
         }
+        if tools:
+            payload["tools"] = tools
         try:
             async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
                 async with client.stream("POST", f"{self.base_url}/api/chat",

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import type { ConversationSummary, Message, ModelInfo } from "./types";
+import type { ConversationSummary, Message, ModelInfo, ToolStep } from "./types";
 import { Sidebar } from "./components/Sidebar";
 import { Composer } from "./components/Composer";
 import { MessageList } from "./components/MessageList";
@@ -25,6 +25,7 @@ export default function App() {
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const stepsRef = useRef<ToolStep[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
 
@@ -102,7 +103,17 @@ export default function App() {
           });
 
       let conversationId = "";
-      let assistantIndex = -1;
+      stepsRef.current = [];
+
+      const syncSteps = () =>
+        setMessages((prev) => {
+          const next = [...prev];
+          const last = next[next.length - 1];
+          if (last?.role === "assistant") {
+            next[next.length - 1] = { ...last, steps: [...stepsRef.current] };
+          }
+          return next;
+        });
 
       ensureConversation
         .then((id) => {
@@ -122,11 +133,11 @@ export default function App() {
               role: "assistant",
               content: "",
               model,
+              steps: [],
               created_at: Date.now() / 1000,
             },
           ]);
-          assistantIndex = 2;
-          return api.chatStream(
+          return api.agentStream(
             { conversation_id: id, model, content },
             {
               onDelta: (delta) =>
@@ -138,17 +149,33 @@ export default function App() {
                   }
                   return next;
                 }),
+              onToolStart: (name, args) => {
+                stepsRef.current.push({ name, args, ok: false });
+                syncSteps();
+              },
+              onToolEnd: (name, ok, summary, durationMs) => {
+                for (let i = stepsRef.current.length - 1; i >= 0; i--) {
+                  const s = stepsRef.current[i];
+                  if (s.name === name && !s.ok) {
+                    stepsRef.current[i] = { ...s, ok, summary, duration_ms: durationMs };
+                    break;
+                  }
+                }
+                syncSteps();
+              },
               onDone: (stats) =>
                 setMessages((prev) => {
                   const next = [...prev];
                   const last = next[next.length - 1];
                   if (last?.role === "assistant") {
+                    const st = stats as Message["stats"];
                     next[next.length - 1] = {
                       ...last,
                       id: last.id === "local-assistant-streaming" ? `local-${Date.now()}` : last.id,
                       // completion time drives the bubble's date/time stamp
                       created_at: Date.now() / 1000,
-                      stats: stats as Message["stats"],
+                      stats: st,
+                      steps: st?.steps ?? [...stepsRef.current],
                     };
                   }
                   return next;
@@ -167,7 +194,6 @@ export default function App() {
           setStreaming(false);
           abortRef.current = null;
           void conversationId;
-          void assistantIndex;
           refreshConversations();
         });
     },

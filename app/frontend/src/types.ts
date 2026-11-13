@@ -7,12 +7,21 @@ export interface ConversationSummary {
   preview?: string | null;
 }
 
+export interface ToolStep {
+  name: string;
+  args?: Record<string, unknown>;
+  ok?: boolean;
+  duration_ms?: number;
+  summary?: string;
+}
+
 export interface MessageStats {
   elapsed_s?: number;
   output_tokens?: number;
   prompt_tokens?: number;
   tokens_per_s?: number;
   stopped?: boolean;
+  steps?: ToolStep[];
 }
 
 export interface Message {
@@ -22,6 +31,7 @@ export interface Message {
   content: string;
   model?: string | null;
   stats?: MessageStats;
+  steps?: ToolStep[];
   created_at: number;
 }
 
