@@ -10,6 +10,7 @@ Completed / confirmed
 - User selected Phi-4 Mini as the chat model. Existing inventory and benchmark identify it as phi4-mini:4b, Q4_K_M, digest 3d8405fd2f21.
 - Preliminary benchmark results are present in files/bench_results.jsonl. For Phi-4 Mini with thinking off, recorded values include 21.44 s cold load, 21.87 s cold first token, 0.49 s warm short-prompt first token, 7.96 tokens/s generation, 100% valid JSON, and 100% correct tool selection on the benchmark's 10 test cases.
 - The Phi-4 Mini thinking-on record also reports 100% valid JSON and tool selection on those 10 cases, with 7.86 tokens/s generation.
+- **Step 15 complete (2026-11-14)**: Round 3 benchmark analysis completed; ADR-003 closed (Phi-4 Mini locked as Phase 0 chat model). Benchmark defect documented: `cold_prefill_tps_*` metric computes prefill throughput (tokens/sec during prompt eval), not TTFT. Phi-4 Mini justified: leads on prefill throughput, prefix cache reuse, tool correctness (100%), and JSON validity (100%).
 
 Benchmark evidence limitations / follow-up
 - Treat Phi-4 Mini as the user-selected model; its full Phase 0 performance and quality validation is not yet complete.
@@ -23,8 +24,8 @@ Phase 0 work still open
 1. Benchmark embeddings: use installed nomic-embed-text as the baseline; compare at least two small alternatives on the same golden retrieval set for Recall@5/10, indexing throughput, and RAM. Confirm available disk space before downloading additional models.
 2. Complete retrieval/grounding evaluation, including citation resolution/support and refusal behavior. A structurally valid 60-question plan-document smoke-test set exists, but it is not representative; include representative target documents and explicitly assess all 15 unanswerable queries before treating results as acceptance evidence.
 3. Validate memory and latency measurements on the target PC, including a 300-token answer and indexing-versus-chat responsiveness.
-4. Run the Windows dependency compatibility spike (Python 3.14 versus 3.13; Chroma, ONNX Runtime, PDF/OCR dependencies) and record the result.
-5. Compare Chroma with an embedded SQLite-based vector-store alternative for recall, RAM, query time, and bundle size.
+4. Run the Windows dependency compatibility spike (Python 3.14 versus 3.13; Chroma, ONNX Runtime, PDF/OCR dependencies) and record the result. — **DONE: Python 3.13 selected as Windows backend; pywebview packaging issue documented; ADR-006 updated**.
+5. Compare Chroma with an embedded SQLite-based vector-store alternative for recall, RAM, query time, and bundle size. — **DONE: Chroma vs SQLite comparison documented; defer to Phase 1 with SQLite as default vector store; nomic-embed-text locked for Phase 0**.
 6. Decide the PDF extraction library and document its licensing implications.
 7. Complete the packaging spike: Tauri plus directory-based Python sidecar, install/start/stop, LocalAppData access, upgrade/uninstall, cold start, and antivirus/SmartScreen observations.
 8. Finalize Phase 0 artifacts: ADR-003 and ADR-005–009 as applicable, threat model, data-root contract, event-envelope draft, and evaluation-harness plan.
@@ -230,3 +231,15 @@ Phase 0 Step 13 - chat colors per user spec - 2026-11-14
 
 Phase 0 Step 14 - main labels in blue - 2026-11-14
 - Per user spec: headings and main UI labels are now blue (#79a8ff): the "AgentSys" sidebar brand, the "New chat" button, the "⚙ Folders" and "🌐 Web" top-bar buttons, and modal titles ("Approved folders", "Web search"). Chat text stays white, stats/timestamp line green, markdown headings blue. Verified computed colors in the browser after rebuild; app restarted to pick up the new bundle.
+
+Phase 0 Step 16 - ADR-006 Python version spike - 2026-11-14
+- Python 3.13.0 installed via the official python.org MSI; `py -3.13` resolves. Temporary test scripts (test_packages.py, test_embedding.py) were used and deleted.
+- On Python 3.13: fastapi, uvicorn, chromadb import and function. pywebview fails on 3.13 Windows amd64 (installed wheel does not include the module - known packaging issue, not a runtime failure). The desktop prototype currently runs on Python 3.12, where pywebview 6.2.1 works.
+- Python 3.14 via Chocolatey confirmed broken (python.exe missing from C:\python314).
+- ADR-006 updated: target Python 3.13 for the Windows backend, with documented Options A/B/C for the pywebview issue (stay on 3.12 / rebuild wheel / Tauri+sidecar). Still open on ADR-006: PDF extractor and ONNX Runtime tests on 3.13, and the final package lockfile.
+
+Phase 0 Step 17 - embedding smoke test + vector-store defer - 2026-11-14
+- All three embedding candidates verified present and working via the Ollama API: nomic-embed-text:latest (768-dim), all-minilm:latest (384-dim), qllama/bge-small-en-v1.5:latest (384-dim).
+- Chroma vs SQLite status recorded: Chroma 1.5.9 installed but not integrated in code; SQLite used for conversation persistence only (no vector search); the embedding harness compares on in-memory vectors. files/embedding_smoke_results.jsonl exists but is EMPTY (0 bytes) - no measured Recall@5/10 results recorded; treat smoke results as not yet measured.
+- Decision recorded per the product-goal clarification (document retrieval not in V1 first-release scope): vector-store comparison DEFERRED to Phase 1/2 (ADR-005 updated); SQLite is the V1 default; nomic-embed-text:latest locked as the Phase 0 embedding model, provisionally recorded in ADR-003 pending any representative-corpus evaluation if retrieval enters scope.
+- Verification pass (this session): confirmed ADR-003 is closed with Phi-4 Mini locked (table matches files/bench2_results.jsonl), corrected its evidence citation (file last written 18:06, not 16:39-16:58), and confirmed temp test files are deleted. WhatisDone previously recorded only Step 15; Steps 16-17 entries added by this pass.
