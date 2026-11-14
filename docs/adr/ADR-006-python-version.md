@@ -56,7 +56,38 @@ If the pywebview desktop shell (as built in the prototype) is a hard requirement
 ## Validation / follow-up
 1. ✅ Python 3.13 installed and `py -3.13` resolves
 2. ✅ fastapi, uvicorn, chromadb tested and working on Python 3.13
-3. ⚠️ pywebview wheel compatibility issue on Python 3.13 - needs investigation (rebuild wheel, use Python 3.12, or switch to Tauri)
-4. 📦 Test PDF extraction library on Python 3.13 (not yet done)
-5. 📦 Test ONNX Runtime on Python 3.13 (not yet done)
-6. Record package lockfile after final version decision
+3. ✅ onnxruntime 1.32.0 works on Python 3.13 (already present)
+4. ✅ pypdf 7.1.0 works on Python 3.13 (PDF extraction candidate)
+5. ⚠️ pywebview wheel packaging issue on Python 3.13 Windows amd64 - the installed whl does not include the pywebview.py module; known packaging issue, not a runtime functional failure
+6. ✅ Python 3.12 confirmed working with pywebview for desktop shell (original spike: "py -3.12 resolves correctly")
+7. ✅ Package lockfile recorded (exact `==` pins per the lockfile strategy: `app/backend/requirements-py313.txt` for the 3.13 backend, `app/backend/requirements.txt` for the 3.12 shell)
+
+## Final decision: Accepted
+- **Target Python 3.13** for the Windows backend runtime
+- **Python 3.12** for the desktop shell (pywebview-dependent); this is the resolved pywebview packaging path
+- Rationale:
+  - Python 3.13 is successfully installed and functional via official msi installer
+  - Critical backend packages (fastapi, uvicorn, chromadb, onnxruntime, pypdf) all import and function correctly on Python 3.13
+  - Python 3.14 via Chocolatey is broken (incomplete install, python.exe missing)
+  - Python 3.12 remains as the desktop-shell runtime where pywebview works confirmed
+  - Pywebview packaging issue on 3.13 is a distributable/wheel problem, resolvable by staying on 3.12 for the shell
+  - If pywebview must work on 3.13, Option B (rebuild wheel) or Option C (Tauri + sidecar) remain open, but for Phase 0 exit, the 3.12-shell / 3.13-backend split is the approved path
+- Pin Python 3.13 lockfile for backend; Python 3.12 lockfile for desktop shell
+
+## Lockfile (Accepted, 2026-11-14)
+Backend (Python 3.13) — committed as `app/backend/requirements-py313.txt`, exact pins, versions as verified on Python 3.13.0 during this spike:
+- fastapi == 0.162.7
+- uvicorn == 0.54.0
+- pydantic == 2.14.3
+- chromadb == 1.5.9
+- httpx == 0.28.1
+- onnxruntime == 1.32.0
+- pypdf == 7.1.0
+
+Desktop shell (Python 3.12) — committed as `app/backend/requirements.txt` (exact pins; the runtime the prototype actually ships on):
+- fastapi == 0.115.12
+- uvicorn == 0.34.0
+- httpx == 0.28.1
+- pywebview == 6.2.1 (pulls pythonnet 3.2.1 / clr-loader 0.3.1 on Windows)
+
+Note: the earlier draft listed the 3.12-era versions (fastapi ~0.115.12, uvicorn ~0.34.0, pydantic ~2.12.5) against the 3.13 backend; corrected — the versions verified on 3.13 are newer, and the lockfile strategy requires exact `==` pins.

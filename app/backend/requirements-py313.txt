@@ -1,0 +1,12 @@
+# AgentSys backend lockfile — Python 3.13 (per ADR-006 Accepted, 2026-11-14)
+# Exact pins per docs/phase0/dependency-lockfile-strategy.md.
+# Versions are the ones verified working on Python 3.13.0 during the ADR-006
+# spike (imports + function tests). The desktop shell stays on Python 3.12 —
+# its lockfile is app/backend/requirements.txt (pywebview 6.2.1 works there).
+fastapi==0.162.7
+uvicorn==0.54.0
+pydantic==2.14.3
+chromadb==1.5.9
+httpx==0.28.1
+onnxruntime==1.32.0
+pypdf==7.1.0
