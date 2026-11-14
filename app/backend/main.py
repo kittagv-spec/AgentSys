@@ -348,8 +348,22 @@ def _build_tool_system_prompt() -> str:
         'To call a tool, reply with ONLY a single JSON object '
         '{"tool": "<name>", "arguments": {...}} and no other text.',
         "After you are given the tool results, give the final answer in normal prose.",
+    ]
+    if web_enabled:
+        lines.append(
+            "Web tools are available (the user enabled them). For ANY question that "
+            "needs current or external information - share/stock prices, news, "
+            "weather, sports scores, recent events, live data of any kind - you MUST "
+            "call web_search first (and optionally fetch_page on a promising result). "
+            "NEVER answer such questions from memory, NEVER say you lack internet "
+            "access or a knowledge cutoff, and NEVER tell the user to look the answer "
+            "up elsewhere: you have web tools for exactly this. Only reply directly "
+            "without tools for questions you can fully answer without current data.")
+    lines += [
         "Call a tool ONLY when the request clearly needs it: current date/time, "
-        "listing a folder, or reading a file in the approved scope. For greetings, "
+        "listing a folder, reading a file in the approved scope"
+        + (" or, as described above, current/external information via web_search"
+           if web_enabled else "") + ". For greetings, "
         "small talk, opinions, or anything you already know, reply directly with "
         "normal prose and do NOT call any tool.",
         "If a tool result reports an error (for example a path outside the approved "
