@@ -7,6 +7,7 @@ from local Ollama models (and Ollama-hosted cloud models) over SSE.
 from __future__ import annotations
 
 import asyncio
+import httpx
 import json
 import os
 import time
@@ -59,6 +60,83 @@ async def health() -> dict[str, Any]:
     version = await client.version()
     return {"ok": True, "ollama": version is not None, "ollama_version": version,
             "base_url": client.base_url}
+
+
+# -- resource guard diagnostics (T-09, Architecture v1.3.2) --------------------
+
+import psutil
+
+_MARGIN_MB = 3072  # 3 GB load margin from the proposed resource guard
+
+
+def _get_free_ram_mb() -> int:
+    """Return free physical memory in MiB."""
+    return int(psutil.virtual_memory().available / (1024 * 1024))
+
+
+def _get_cpu_load_percent() -> float:
+    """Return current CPU load as a percent (per-core average)."""
+    try:
+        return float(psutil.cpu_percent(interval=0.1))
+    except Exception:
+        return 0.0
+
+
+async def _get_ollama_models() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return (installed_models, loaded_models) with sizes in MiB.
+
+    Installed comes from /api/tags ('size'); loaded (resident) comes from
+    /api/ps. The resource-guard warning is evaluated against loaded models,
+    since that is what actually consumes RAM right now.
+    """
+    installed: list[dict[str, Any]] = []
+    loaded: list[dict[str, Any]] = []
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as hc:
+            r = await hc.get(f"{client.base_url}/api/tags")
+            r.raise_for_status()
+            for m in r.json().get("models", []):
+                installed.append({"name": m.get("name", ""),
+                                  "size_mb": int((m.get("size") or 0) / (1024 * 1024))})
+            r2 = await hc.get(f"{client.base_url}/api/ps")
+            r2.raise_for_status()
+            for m in r2.json().get("models", []):
+                loaded.append({"name": m.get("name", ""),
+                               "size_mb": int((m.get("size") or 0) / (1024 * 1024))})
+    except (httpx.HTTPError, ValueError):
+        pass
+    return installed, loaded
+
+
+def _diagnostic_warning(loaded_models: list[dict[str, Any]], free_ram_mb: int) -> str:
+    """Resource-guard warning per the model-resident-size + 3 GB margin rule."""
+    if not loaded_models:
+        return ""
+    over = [m for m in loaded_models
+            if m["size_mb"] and free_ram_mb < m["size_mb"] + _MARGIN_MB]
+    if over:
+        names = ", ".join(m["name"] for m in over)
+        return (f"Loaded model(s) {names} leave less than a 3 GB margin over free RAM "
+                f"({free_ram_mb} MB). Recommendation: load only one model at a time.")
+    if len(loaded_models) > 1:
+        return ("More than one model is loaded. Recommendation: load only one "
+                "model at a time.")
+    return ""
+
+
+@app.get("/api/diagnostics", response_model=dict[str, Any])
+async def diagnostics() -> dict[str, Any]:
+    """Read-only diagnostics: free RAM, Ollama models, CPU load, guard warning."""
+    free_ram_mb = _get_free_ram_mb()
+    installed_models, loaded_models = await _get_ollama_models()
+    cpu_load = _get_cpu_load_percent()
+    return {
+        "free_ram_mb": free_ram_mb,
+        "cpu_load_percent": cpu_load,
+        "ollama_models_installed": installed_models,
+        "ollama_models_loaded": loaded_models,
+        "warning": _diagnostic_warning(loaded_models, free_ram_mb),
+    }
 
 
 # -- models -------------------------------------------------------------------
@@ -188,7 +266,7 @@ async def chat(body: ChatIn) -> StreamingResponse:
 # which measured 100% JSON validity and tool selection for phi4-mini.
 
 from tools import (TOOLS, allowed_roots, execute, ollama_tool_specs,
-                   add_root, remove_root)
+                   requires_approval, add_root, remove_root)
 from web_tools import WEB_TOOLS as WEB_TOOLS_SPEC, web_configured, execute as web_execute
 
 MAX_AGENT_STEPS = 6          # bounded: max tool calls per run
@@ -460,7 +538,19 @@ async def agent(body: AgentIn) -> StreamingResponse:
 
                 name, args = call
                 t0 = time.monotonic()
-                if name in TOOLS:
+                if name not in TOOLS and name not in WEB_TOOLS_SPEC:
+                    # ADR-004: deny unknown tools without executing.
+                    result, ok = f"Unknown tool '{name}'.", False
+                elif requires_approval(name) and not (
+                        name in WEB_TOOLS_SPEC and web_enabled):
+                    # ADR-004 amendment rule (4): proposals outside the
+                    # read-only set and web-when-switch-on are denied until the
+                    # Phase 1 approval-chip UI exists.
+                    result, ok = (
+                        f"Tool '{name}' requires one-time user approval, which is "
+                        "not yet available. Only read-only file tools and, with "
+                        "the Web switch on, web tools can run in Phase 0."), False
+                elif name in TOOLS:
                     result, ok = await asyncio.to_thread(execute, name, args)
                 else:
                     result, ok = await asyncio.to_thread(web_execute, name, args)

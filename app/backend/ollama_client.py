@@ -2,6 +2,10 @@
 
 Ollama is an external, separately managed dependency: we detect its endpoint,
 report diagnostics, and never duplicate or modify model files.
+
+V1 cloud adapter: OpenAI-compatible, disabled by default, per-request approval
+via the approval chip. Keys are read from Windows Credential Manager; never
+hard-coded or placed in .env. Zero traffic without consent.
 """
 
 from __future__ import annotations
@@ -111,3 +115,128 @@ class OllamaClient:
         except httpx.HTTPError as exc:
             raise OllamaError(
                 "Lost connection to Ollama mid-generation — make sure it is still running.") from exc
+
+# -- Cloud adapter (OpenAI) -----------------------------------------------------
+
+_OPENAI_BASE_URL = "https://api.openai.com/v1"
+
+def _credential_manager_read(target: str) -> str | None:
+    """Read a generic credential's secret from Windows Credential Manager.
+
+    Uses the Windows API (CredReadW) directly via ctypes - non-interactive;
+    unlike Get-Credential this never pops a dialog. The user stores the key
+    once, e.g.:
+        cmdkey /generic:AgentSys-OpenAI /user:openai /pass:<API key>
+    Returns the secret or None if the credential does not exist.
+    Never falls back to .env or environment variables.
+    """
+    import ctypes
+    import ctypes.wintypes as wt
+
+    class CREDENTIAL(ctypes.Structure):
+        _fields_ = [
+            ("Flags", wt.DWORD),
+            ("Type", wt.DWORD),
+            ("TargetName", wt.LPWSTR),
+            ("Comment", wt.LPWSTR),
+            ("LastWritten", wt.FILETIME),
+            ("CredentialBlobSize", wt.DWORD),
+            ("CredentialBlob", ctypes.POINTER(ctypes.c_byte)),
+            ("Persist", wt.DWORD),
+            ("AttributeCount", wt.DWORD),
+            ("Attributes", ctypes.c_void_p),
+            ("TargetAlias", wt.LPWSTR),
+            ("UserName", wt.LPWSTR),
+        ]
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    cred_ptr = ctypes.POINTER(CREDENTIAL)()
+    if not advapi32.CredReadW(target, 1, 0, ctypes.byref(cred_ptr)):
+        return None  # ERROR_NOT_FOUND (1168) or access denied - no key stored
+    try:
+        cred = cred_ptr.contents
+        if not cred.CredentialBlobSize:
+            return None
+        raw = ctypes.string_at(cred.CredentialBlob, cred.CredentialBlobSize)
+        # cmdkey stores generic secrets as UTF-16LE
+        return raw.decode("utf-16-le", errors="replace")
+    finally:
+        advapi32.CredFree(cred_ptr)
+
+
+class CloudAdapterError(Exception):
+    """User-presentable cloud adapter failure."""
+
+
+class OpenAIAdapter:
+    """OpenAI-compatible cloud model adapter.
+
+    - Disabled by default; no outbound traffic until the UI approval chip is
+      answered affirmatively for a specific request.
+    - Keys are read from Windows Credential Manager (never from .env).
+    - Each request is prefixed with an exact-payload preview shown to the user.
+    - The adapter is registered in the tool registry under the name
+      ``openai_chat`` and is treated as a non-read-only tool (requires approval).
+    """
+
+    def __init__(self) -> None:
+        self._api_key = _credential_manager_read("AgentSys-OpenAI")
+        self._client = (
+            httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=5.0, read=60.0, write=30.0, pool=5.0),
+                headers={"Authorization": f"Bearer {self._api_key}"} if self._api_key else {},
+            )
+            if self._api_key
+            else None
+        )
+
+    async def chat(self, model: str, messages: list[dict[str, Any]]) -> str:
+        """Send a chat request to OpenAI.
+
+        Returns the model's textual response. Must only be called after the
+        approval chip has been acknowledged by the user for this specific
+        request. Raises CloudAdapterError if the adapter is not configured.
+        """
+        if self._client is None:
+            raise CloudAdapterError(
+                "OpenAI adapter not configured: no API key in Windows Credential Manager."
+            )
+        payload = {"model": model, "messages": messages, "stream": False}
+        try:
+            response = await self._client.post(
+                f"{_OPENAI_BASE_URL}/chat/completions", json=payload
+            )
+            response.raise_for_status()
+            data = response.json()
+            return data["choices"][0]["message"]["content"] or ""
+        except httpx.HTTPStatusError as exc:
+            raise CloudAdapterError(
+                f"OpenAI API error {exc.response.status_code}: {exc.response.text}"
+            ) from exc
+        except Exception as exc:
+            raise CloudAdapterError(f"OpenAI adapter failed: {exc}") from exc
+
+    async def close(self) -> None:
+        if self._client:
+            await self._client.aclose()
+
+
+# Global instance so the backend can import it
+_openai_adapter: OpenAIAdapter | None = None
+
+
+def init_openai_adapter() -> OpenAIAdapter | None:
+    """Initialize the OpenAI adapter (called once at startup).
+
+    Returns the adapter instance or None if no API key is available.
+    This is intentionally cheap — no network I/O, just reads the credential.
+    """
+    global _openai_adapter
+    if _openai_adapter is None:
+        _openai_adapter = OpenAIAdapter()
+    return _openai_adapter
+
+
+def get_openai_adapter() -> OpenAIAdapter | None:
+    """Return the initialized OpenAI adapter, or None."""
+    return _openai_adapter

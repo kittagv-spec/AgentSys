@@ -2,7 +2,8 @@
 
 Implements the ADR-004 trust rule: tools are defined, validated, and executed
 by backend code — the model is an untrusted proposer that can only select a
-tool and suggest arguments. V1 tools are read-only.
+tool and suggest arguments. V1 tools are read-only (list_directory, read_text_file); all other tool calls
+require exact-payload one-time user approval.
 
 Approved read scope comes from AGENTSYS_TOOL_ROOTS (os.pathsep-separated list);
 the default is the repository folder. Nothing outside the scope is readable,
@@ -10,6 +11,10 @@ and no tool can create, modify, or delete anything.
 """
 
 from __future__ import annotations
+
+# Tools that auto-execute within the approved scope (ADR-004 amendment).
+# Everything else requires exact-payload one-time user approval.
+READ_ONLY_TOOLS = {"list_directory", "read_text_file"}
 
 import os
 from datetime import datetime
@@ -239,6 +244,17 @@ def ollama_tool_specs() -> list[dict[str, Any]]:
                       "parameters": spec["parameters"]}}
         for name, spec in TOOLS.items()
     ]
+
+
+def requires_approval(name: str) -> bool:
+    """Whether a tool proposal needs exact-payload one-time user approval.
+
+    ADR-004 amendment: READ_ONLY_TOOLS auto-execute in scope; web tools are
+    consented via the persisted Web switch; everything else (write ops, cloud
+    calls, future tools) requires approval — and until the approval-chip UI
+    exists, the agent loop must DENY such proposals without executing them.
+    """
+    return name not in READ_ONLY_TOOLS
 
 
 def execute(name: str, args: Any) -> tuple[str, bool]:
