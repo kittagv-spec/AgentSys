@@ -23,6 +23,12 @@ export default function App() {
   const [model, setModel] = useState<string>("");
   const [ollamaVersion, setOllamaVersion] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<{
+    free_ram_mb: number;
+    cpu_load_percent: number;
+    ollama_models_loaded: Array<{ name: string; size_mb: number }>;
+    warning: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const stepsRef = useRef<ToolStep[]>([]);
@@ -53,6 +59,11 @@ export default function App() {
         setModel((prev) => prev || defaultModel(r.models)?.name || "");
       })
       .catch((e) => setError(String(e.message ?? e)));
+    // Resource guard diagnostics (T-09) — refresh on mount and when models change
+    api.diagnostics()
+      .then((d) => setDiagnostics(d))
+      .catch(() => setDiagnostics(null));
+
     api
       .getWeb()
       .then((r) => {
@@ -432,6 +443,15 @@ export default function App() {
               </div>
               {webError && <div className="modal-error">⚠ {webError}</div>}
             </div>
+          </div>
+        )}
+        {diagnostics && (
+          <div className={`diagnostics-banner${diagnostics.warning ? " warn" : ""}`} role="status" aria-live="polite">
+            <span className="diagnostics-label">RAM</span>
+            <span className="diagnostics-value">{diagnostics.free_ram_mb} MiB free</span>
+            <span className="diagnostics-label">Loaded</span>
+            <span className="diagnostics-value">{diagnostics.ollama_models_loaded.length} model(s)</span>
+            {diagnostics.warning && <span className="diagnostics-warning">{diagnostics.warning}</span>}
           </div>
         )}
       </main>

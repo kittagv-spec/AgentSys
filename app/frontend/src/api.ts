@@ -71,6 +71,27 @@ export const api = {
     fetch(`${API_BASE}/api/web`).then((r) =>
       jsonOrThrow<{ enabled: boolean; configured: boolean }>(r)),
 
+  cloudStatus: (): Promise<{ configured: boolean; adapter: string }> =>
+    fetch(`${API_BASE}/api/cloud`).then((r) =>
+      jsonOrThrow<{ configured: boolean; adapter: string }>(r)),
+
+  /** Resource-guard diagnostics (T-09): free RAM, Ollama models, CPU, warning. */
+  diagnostics: (): Promise<{
+    free_ram_mb: number;
+    cpu_load_percent: number;
+    ollama_models_installed: Array<{ name: string; size_mb: number }>;
+    ollama_models_loaded: Array<{ name: string; size_mb: number }>;
+    warning: string;
+  }> =>
+    fetch(`${API_BASE}/api/diagnostics`).then((r) =>
+      jsonOrThrow<{
+        free_ram_mb: number;
+        cpu_load_percent: number;
+        ollama_models_installed: Array<{ name: string; size_mb: number }>;
+        ollama_models_loaded: Array<{ name: string; size_mb: number }>;
+        warning: string;
+      }>(r)),
+
   setWeb: (enabled: boolean): Promise<{ enabled: boolean; configured: boolean }> =>
     fetch(`${API_BASE}/api/web`, {
       method: "POST",

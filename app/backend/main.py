@@ -19,7 +19,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from ollama_client import DEFAULT_BASE_URL, OllamaClient, OllamaError
+from ollama_client import DEFAULT_BASE_URL, OllamaClient, OllamaError, init_openai_adapter, get_openai_adapter
+from ollama_client import CloudAdapterError, OpenAIAdapter
 from store import Store
 
 app = FastAPI(title="AgentSys", version="0.1.0")
@@ -37,6 +38,7 @@ app.add_middleware(
 
 client = OllamaClient(DEFAULT_BASE_URL)
 store = Store()
+openai_adapter = init_openai_adapter()
 
 
 class ConversationIn(BaseModel):
@@ -408,7 +410,8 @@ def _extract_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
         obj = json.loads(s[:end + 1])
     except ValueError:
         return None
-    if isinstance(obj, dict) and obj.get("tool") in TOOLS:
+    if isinstance(obj, dict) and (obj.get("tool") in TOOLS
+                                  or obj.get("tool") == "openai_chat"):
         args = obj.get("arguments")
         return str(obj["tool"]), args if isinstance(args, dict) else {}
     if web_enabled and isinstance(obj, dict) and obj.get("tool") in WEB_TOOLS_SPEC:
@@ -488,6 +491,17 @@ async def set_web(body: WebIn) -> dict[str, Any]:
     return {"enabled": web_enabled, "configured": web_configured()}
 
 
+@app.get("/api/cloud")
+async def cloud_status() -> dict[str, Any]:
+    """Whether an OpenAI adapter key is stored (Credential Manager).
+
+    The adapter itself makes no network calls; this only reports whether the
+    cloud path is configured. Cloud stays OFF until the user approves a request
+    (ADR-009); the approval chip is Phase 1 work.
+    """
+    return {"configured": openai_adapter is not None, "adapter": "openai"}
+
+
 @app.post("/api/agent")
 async def agent(body: AgentIn) -> StreamingResponse:
     """Agent loop: chat plus bounded, backend-authorized tool use (ADR-004).
@@ -552,7 +566,19 @@ async def agent(body: AgentIn) -> StreamingResponse:
 
                 name, args = call
                 t0 = time.monotonic()
-                if name not in TOOLS and name not in WEB_TOOLS_SPEC:
+                if name == "openai_chat":
+                    # ADR-009 Phase 1 path: cloud calls are never auto-executed.
+                    # No approval chip exists yet, so nothing is sent — the step
+                    # records the pending-approval state with a payload preview.
+                    if openai_adapter is None:
+                        result, ok = ("OpenAI adapter not configured: no API key in "
+                                      "Windows Credential Manager. Store it with "
+                                      "cmdkey /generic:AgentSys-OpenAI."), False
+                    else:
+                        result, ok = (f"Cloud call 'openai_chat' requires one-time user "
+                                      f"approval. Preview: model={model}, "
+                                      f"{len(messages)} message(s). Not sent."), False
+                elif name not in TOOLS and name not in WEB_TOOLS_SPEC:
                     # ADR-004: deny unknown tools without executing.
                     result, ok = f"Unknown tool '{name}'.", False
                 elif requires_approval(name) and not (

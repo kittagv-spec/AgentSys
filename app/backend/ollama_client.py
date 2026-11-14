@@ -190,6 +190,11 @@ class OpenAIAdapter:
             else None
         )
 
+    @property
+    def configured(self) -> bool:
+        """True only when an API key was found (never from .env)."""
+        return bool(self._api_key)
+
     async def chat(self, model: str, messages: list[dict[str, Any]]) -> str:
         """Send a chat request to OpenAI.
 
@@ -228,12 +233,15 @@ _openai_adapter: OpenAIAdapter | None = None
 def init_openai_adapter() -> OpenAIAdapter | None:
     """Initialize the OpenAI adapter (called once at startup).
 
-    Returns the adapter instance or None if no API key is available.
-    This is intentionally cheap — no network I/O, just reads the credential.
+    Returns the adapter instance only if an API key is actually stored;
+    otherwise None (no key = cloud unconfigured, zero traffic possible).
+    This is intentionally cheap - no network I/O, just reads the credential.
     """
     global _openai_adapter
     if _openai_adapter is None:
-        _openai_adapter = OpenAIAdapter()
+        adapter = OpenAIAdapter()
+        if adapter.configured:
+            _openai_adapter = adapter
     return _openai_adapter
 
 
