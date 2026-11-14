@@ -227,3 +227,6 @@ Phase 0 Step 12 - Web switch (Tavily search + page fetch) - 2026-11-14
 
 Phase 0 Step 13 - chat colors per user spec - 2026-11-14
 - Headings blue (unchanged), chat text in the bubbles now white only, and the stats/timestamp line under each bubble (tok/s · seconds · tokens + date/time) is green. Verified computed colors in the browser: message body #e7eaf0, stats/stamp #8ee6a0.
+
+Phase 0 Step 14 - main labels in blue - 2026-11-14
+- Per user spec: headings and main UI labels are now blue (#79a8ff): the "AgentSys" sidebar brand, the "New chat" button, the "⚙ Folders" and "🌐 Web" top-bar buttons, and modal titles ("Approved folders", "Web search"). Chat text stays white, stats/timestamp line green, markdown headings blue. Verified computed colors in the browser after rebuild; app restarted to pick up the new bundle.
