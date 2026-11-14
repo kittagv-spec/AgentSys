@@ -83,6 +83,25 @@ def start_ui() -> None:
         logging.error("UI thread failed:\n%s", traceback.format_exc())
 
 
+def select_folder() -> str | None:
+    """Open a native folder picker dialog and return the chosen path, or None."""
+    import webview
+
+    try:
+        result = webview.windows[0].create_file_dialog(
+            webview.FOLDER_DIALOG,
+            directory=str(Path.home()),
+        )
+        if isinstance(result, tuple) and len(result) > 0:
+            return result[0]
+        if isinstance(result, str):
+            return result
+        return None
+    except Exception as exc:  # noqa: BLE001 — dialog failure is non-fatal
+        logging.error("Folder picker dialog failed:\n%s", traceback.format_exc())
+        return None
+
+
 def main() -> None:
     logging.info("AgentSys desktop app starting.")
     if not UI_DIST.is_dir():
@@ -108,6 +127,7 @@ def main() -> None:
             min_size=(880, 560),
             background_color="#0e1116",
         )
+        window.expose(select_folder)
         webview.start(gui="edgechromium")
     except Exception:
         logging.error("WebView2 window failed:\n%s", traceback.format_exc())

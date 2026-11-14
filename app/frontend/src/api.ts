@@ -67,6 +67,25 @@ export const api = {
       body: JSON.stringify({ path }),
     }).then((r) => jsonOrThrow<{ roots: string[] }>(r)),
 
+  getWeb: (): Promise<{ enabled: boolean; configured: boolean }> =>
+    fetch(`${API_BASE}/api/web`).then((r) =>
+      jsonOrThrow<{ enabled: boolean; configured: boolean }>(r)),
+
+  setWeb: (enabled: boolean): Promise<{ enabled: boolean; configured: boolean }> =>
+    fetch(`${API_BASE}/api/web`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    }).then((r) =>
+      jsonOrThrow<{ enabled: boolean; configured: boolean }>(r)),
+
+  /** Open a native folder picker dialog (desktop app only). Returns chosen path or null. */
+  selectFolder: (): Promise<string | null> =>
+    (window as any).pywebview
+      ?.select_folder()
+      .then((p: string | null) => p ?? null)
+      .catch(() => null),
+
   /** POST /agent (chat + bounded tool loop) with SSE streaming. */
   async agentStream(
     body: { conversation_id: string; model: string; content: string },

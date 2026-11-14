@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
+from pathlib import Path
 from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException
@@ -187,9 +189,36 @@ async def chat(body: ChatIn) -> StreamingResponse:
 
 from tools import (TOOLS, allowed_roots, execute, ollama_tool_specs,
                    add_root, remove_root)
+from web_tools import WEB_TOOLS as WEB_TOOLS_SPEC, web_configured, execute as web_execute
 
 MAX_AGENT_STEPS = 6          # bounded: max tool calls per run
 TOOL_RESULT_PREVIEW = 300    # chars shown in the UI chip tooltip
+
+# Web switch: default OFF per privacy. When ON, web_search + fetch_page are
+# offered to the model (requires TAVILY_API_KEY in .env / environment).
+web_enabled: bool = False
+
+
+def _web_switch_file() -> Path:
+    base = os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))
+    p = Path(base) / "AgentSys" / "prototype" / "web_switch.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _load_web_switch() -> bool:
+    try:
+        return bool(json.loads(_web_switch_file().read_text(
+            encoding="utf-8")).get("enabled"))
+    except (OSError, ValueError):
+        return False
+
+
+def _save_web_switch(enabled: bool) -> None:
+    _web_switch_file().write_text(json.dumps({"enabled": enabled}), encoding="utf-8")
+
+
+web_enabled = _load_web_switch()
 
 # Deterministic tool gate (ADR-004: the backend authorizes tool use).
 # phi4-mini reliably over-calls tools when they are offered for casual chat
@@ -201,10 +230,19 @@ _TOOL_HINTS = re.compile(
     r"director(y|ies)|dir\b|read|opens?\b|lists?\b|contents?|size|sizes|"
     r"count|how many|scan|find\b|show\b|check\b|summarize|summary|"
     r"tools?\b|paths?\b|\.[a-z]{2,4}\b)")
+# Web-related hints — only consulted when the Web switch is ON.
+_WEB_HINTS = re.compile(
+    r"(?i)\b(search|web|internet|online|browse|lookup|look up|"
+    r"weather|news|price|prices|current events|headlines|"
+    r"what is|who is|where is|when did|how many)\b")
 
 
 def _wants_tools(content: str) -> bool:
-    return bool(_TOOL_HINTS.search(content))
+    if _TOOL_HINTS.search(content):
+        return True
+    if web_enabled and _WEB_HINTS.search(content):
+        return True
+    return False
 
 
 class AgentIn(BaseModel):
@@ -219,6 +257,11 @@ def _build_tool_system_prompt() -> str:
         fn = spec["function"]
         lines.append(f'- {fn["name"]}: {fn["description"]} '
                      f'Arguments JSON schema: {json.dumps(fn["parameters"])}')
+    # Web tools (only when the Web switch is ON).
+    if web_enabled:
+        for name, spec in WEB_TOOLS_SPEC.items():
+            lines.append(f'- {name}: {spec["description"]} '
+                         f'Arguments JSON schema: {json.dumps(spec["parameters"])}')
     lines += [
         "",
         f"Approved folders: {', '.join(str(r) for r in allowed_roots()) or 'none'}.",
@@ -276,15 +319,22 @@ def _extract_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
     if isinstance(obj, dict) and obj.get("tool") in TOOLS:
         args = obj.get("arguments")
         return str(obj["tool"]), args if isinstance(args, dict) else {}
+    if web_enabled and isinstance(obj, dict) and obj.get("tool") in WEB_TOOLS_SPEC:
+        args = obj.get("arguments")
+        return str(obj["tool"]), args if isinstance(args, dict) else {}
     return None
 
 
 @app.get("/api/tools")
 async def tools_info() -> dict[str, Any]:
     """Transparency endpoint: which tools exist and which folders are readable."""
+    tool_list = [{"name": name, "description": spec["description"]}
+                 for name, spec in TOOLS.items()]
+    if web_enabled:
+        tool_list += [{"name": name, "description": spec["description"]}
+                      for name, spec in WEB_TOOLS_SPEC.items()]
     return {
-        "tools": [{"name": name, "description": spec["description"]}
-                  for name, spec in TOOLS.items()],
+        "tools": tool_list,
         "roots": [str(r) for r in allowed_roots()],
         "max_steps": MAX_AGENT_STEPS,
     }
@@ -316,6 +366,34 @@ async def revoke_scope(body: ScopeIn) -> dict[str, Any]:
     except ToolError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"roots": [str(r) for r in roots]}
+
+
+# -- web switch -------------------------------------------------------------------
+
+class WebIn(BaseModel):
+    enabled: bool
+
+
+@app.get("/api/web")
+async def get_web() -> dict[str, Any]:
+    """Whether the Web switch is ON and whether Tavily is configured."""
+    return {"enabled": web_enabled, "configured": web_configured()}
+
+
+@app.post("/api/web")
+async def set_web(body: WebIn) -> dict[str, Any]:
+    """Enable or disable the Web switch (web_search + fetch_page tools)."""
+    global web_enabled
+    if body.enabled and not web_configured():
+        raise HTTPException(
+            status_code=400,
+            detail="TAVILY_API_KEY is not configured. Add it to "
+                   "%LOCALAPPDATA%\\AgentSys\\prototype\\.env, D:\\Keys\\.env, "
+                   "or D:\\AgentSys\\.env.",
+        )
+    web_enabled = body.enabled
+    _save_web_switch(web_enabled)
+    return {"enabled": web_enabled, "configured": web_configured()}
 
 
 @app.post("/api/agent")
@@ -382,7 +460,10 @@ async def agent(body: AgentIn) -> StreamingResponse:
 
                 name, args = call
                 t0 = time.monotonic()
-                result, ok = await asyncio.to_thread(execute, name, args)
+                if name in TOOLS:
+                    result, ok = await asyncio.to_thread(execute, name, args)
+                else:
+                    result, ok = await asyncio.to_thread(web_execute, name, args)
                 duration_ms = int((time.monotonic() - t0) * 1000)
                 step = {"name": name, "args": args, "ok": ok,
                         "duration_ms": duration_ms,

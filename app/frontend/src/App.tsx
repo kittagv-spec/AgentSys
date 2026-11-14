@@ -53,6 +53,13 @@ export default function App() {
         setModel((prev) => prev || defaultModel(r.models)?.name || "");
       })
       .catch((e) => setError(String(e.message ?? e)));
+    api
+      .getWeb()
+      .then((r) => {
+        setWebEnabled(r.enabled);
+        setWebConfigured(r.configured);
+      })
+      .catch(() => undefined);
   }, [refreshConversations]);
 
   const openConversation = useCallback((id: string) => {
@@ -250,6 +257,12 @@ export default function App() {
   const [scopePath, setScopePath] = useState("");
   const [scopeError, setScopeError] = useState<string | null>(null);
 
+  // -- web switch modal --------------------------------------------------
+  const [webOpen, setWebOpen] = useState(false);
+  const [webEnabled, setWebEnabled] = useState(false);
+  const [webConfigured, setWebConfigured] = useState(false);
+  const [webError, setWebError] = useState<string | null>(null);
+
   const openScope = useCallback(() => {
     setScopeError(null);
     setScopePath("");
@@ -267,10 +280,38 @@ export default function App() {
       .catch((e) => setScopeError(String(e.message ?? e)));
   }, [scopePath]);
 
+  const browseScope = useCallback(async () => {
+    try {
+      const picked = await api.selectFolder();
+      if (picked) {
+        setScopePath(picked);
+        setScopeError(null);
+      }
+    } catch {
+      setScopeError("Folder picker unavailable.");
+    }
+  }, []);
+
   const removeScope = useCallback((p: string) => {
     api.removeScopeRoot(p)
       .then((r) => setScopeRoots(r.roots))
       .catch((e) => setScopeError(String(e.message ?? e)));
+  }, []);
+
+  const openWeb = useCallback(() => {
+    setWebError(null);
+    setWebOpen(true);
+  }, []);
+
+  const toggleWeb = useCallback((enabled: boolean) => {
+    setWebError(null);
+    api.setWeb(enabled)
+      .then((r) => {
+        setWebEnabled(r.enabled);
+        setWebConfigured(r.configured);
+        setWebOpen(false);
+      })
+      .catch((e) => setWebError(String(e.message ?? e)));
   }, []);
 
   return (
@@ -316,6 +357,9 @@ export default function App() {
           <button type="button" className="scope-btn" onClick={openScope} title="Manage folders the agent may read">
             ⚙ Folders
           </button>
+          <button type="button" className={`web-btn ${webEnabled ? "on" : ""}`} onClick={openWeb} title={`Web search (${webConfigured ? "configured" : "not configured"})`}>
+            {webEnabled ? "🌐 Web ON" : "🌐 Web OFF"}
+          </button>
         </header>
         <div
           className="scroll"
@@ -355,9 +399,38 @@ export default function App() {
                   placeholder="D:\Some\Folder"
                   spellCheck={false}
                 />
+                <button type="button" onClick={browseScope} title="Browse for a folder">📁</button>
                 <button type="button" onClick={addScope} disabled={!scopePath.trim()}>Add</button>
               </div>
               {scopeError && <div className="modal-error">⚠ {scopeError}</div>}
+            </div>
+          </div>
+        )}
+        {webOpen && (
+          <div className="modal-overlay" onClick={() => setWebOpen(false)}>
+            <div className="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Web switch">
+              <div className="modal-head">
+                <h2>Web search</h2>
+                <button type="button" className="modal-close" onClick={() => setWebOpen(false)} aria-label="Close">×</button>
+              </div>
+              <p className="modal-sub">
+                {webConfigured
+                  ? "Tavily API key is configured. Web search and page fetch are available."
+                  : "Tavily API key is not configured. Add it to %LOCALAPPDATA%\\AgentSys\\prototype\\.env, D:\\Keys\\.env, or D:\\AgentSys\\.env to enable web search."}
+              </p>
+              <div className="scope-add" style={{ marginTop: 16 }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600 }}>
+                  <input
+                    type="checkbox"
+                    checked={webEnabled}
+                    onChange={(e) => toggleWeb(e.target.checked)}
+                    disabled={!webConfigured}
+                  />
+                  Enable web search (default OFF — data leaves the machine)
+                </label>
+                {!webConfigured && <span style={{ color: "#ef4444", fontSize: 12 }}>⚠ TAVILY_API_KEY not set</span>}
+              </div>
+              {webError && <div className="modal-error">⚠ {webError}</div>}
             </div>
           </div>
         )}

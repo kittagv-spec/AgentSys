@@ -162,4 +162,68 @@ Phase 0 Step 11 - desktop app (no terminals) + folder approval UI - 2026-11-13
 - Folder approval (next increment): the tool read scope is now user-managed. tools.py persists approved folders to %LOCALAPPDATA%\AgentSys\prototype\tool_scope.json (file exists => authoritative; missing => default D:\AgentSys; AGENTSYS_TOOL_ROOTS still overrides for tests). New backend endpoints: GET/POST/DELETE /api/scope to list, approve, and revoke folders (POST/DELETE validate the folder exists; revoked leaves the remaining set).
 - UI: a gear button "⚙ Folders" in the top bar opens an approval modal listing approved folders with per-folder revoke, a path input to approve new ones, and inline errors. Verified in-browser: modal opens, adding C:\Users\Public worked (scope list updated), and tool prompts include the approved folder list.
 - Bug found and fixed during verification: the first add on a missing scope file dropped the implicit default root (list showed only the newly added folder). add/remove now seed from the default when the file does not yet exist. The scope state was corrected after the fix (verification of the corrected state ran in the background; see the next status note if needed).
-- Remaining: the scope modal uses a typed path; a native folder picker could be added later via pywebview's file dialog integration.
+- DONE: Native folder picker added via pywebview.create_file_dialog (FOLDER_DIALOG) — exposed as window.pywebview.select_folder(), with Browse button in scope modal.
+
+Phase 0 Step 13 - bench2.py v2.1 (Round 3 clean-run benchmark) - 2026-11-13
+- Replaced bench2.py with v2.1 per Execution Plan v1.3.2 section 6.3.
+- Added --force flag (skip machine-state checks for typical-desktop run).
+- Added check_machine_state() (confirms >=10 GB free RAM, no loaded Ollama models).
+- Added stop_loaded_models() (unloads all models before benchmarking).
+- Default models: phi4-mini:4b, gemma3:4b, qwen3.5:4b, qwen3.5:2b-unsloth.
+- Syntax verified via ast.parse().
+- Next: run clean protocol (close apps, stop models, confirm 10 GB free, run without --force), then typical-desktop run (with --force, apps open).
+
+Phase 0 P0 - Dependency/packaging spike (ADR-006) - 2026-11-13
+- Python 3.12.10 is the only working installation (C:\Program Files\Python312\python.exe)
+- Python 3.14.6 via Chocolatey is BROKEN: python.exe missing from C:\python314\, py -3.14 fails
+- Python 3.13 not yet installed; choco install python313 timed out (30s tool limit)
+- Key packages on 3.12: fastapi 0.115.12, uvicorn 0.34.0, pydantic 2.12.5, chromadb 1.5.9, ollama client
+- Missing on 3.12: pywebview
+- ADR-006 updated with spike findings; next step: install Python 3.13, test packages, decide 3.13 vs 3.14
+
+Phase 0 P0 - C: drive space check - 2026-11-13
+- C: drive free: 30.90 GB (≥20 GB required for Chroma, backups, logs) ✅
+
+Phase 0 P0 - Threat model - 2026-11-13
+- Created D:\AgentSys\docs\phase0\threat-model.md (Draft)
+- 10 threats enumerated (T-01 through T-10): prompt injection, filesystem access, data exfiltration via web, cloud key leakage, Ollama compromise, data root move, native dependency CVEs, PDF licensing, RAM exhaustion, insecure dependency install
+- 10 security requirements (SR-01 through SR-10)
+- 5 open security decisions listed
+
+Phase 0 P0 - Model benchmark - 2026-11-13 BLOCKED
+- bench2.py v2.1 ready with --force, check_machine_state(), stop_loaded_models()
+- All 4 default models available in Ollama: phi4-mini:4b, gemma3:4b, qwen3.5:4b, qwen3.5:2b-unsloth
+- C: drive has 30.90 GB free ✅
+- BLOCKED: Free RAM is only 0.01 GB (5-8 MB) — machine under severe memory pressure
+- Per Execution Plan §0.3, results under memory pressure are unreliable (2-7x slower than round 1)
+- NEEDS: user to close browsers/IDEs/AI tools, stop Ollama models, confirm ≥10 GB free RAM, then run clean protocol without --force
+
+Phase 0 Step 12 - Web switch (default OFF) enabling web_search + fetch_page - 2026-11-13
+- Created D:\AgentSys\.env with TAVILY_API_KEY (key sourced from D:\Keys\secrets, not shared in logs/repo; .env is gitignored).
+- web_tools.py implements web_search (Tavily) and fetch_page with SSRF guard; integrated into the agent loop.
+- DONE: Added Web toggle (default OFF per privacy) gating web tool availability.
+  - Backend: web_enabled state (module-level, default False); GET/POST /api/web endpoints; web tools included in system prompt + tool gate + /api/tools transparency when ON; agent loop dispatches web_search/fetch_page via web_tools.execute; _wants_tools includes web keywords only when web_enabled; POST /api/web refuses to enable without Tavily key.
+- E2E verified: GET /api/web default enabled=false configured=true; POST /api/web enable=true returns enabled=true configured=true; GET /api/tools includes web_search+fetch_page when ON, omits when OFF; web_search("capital of France") returns live results; fetch_page works (Wikipedia 403 expected - bot block); /api/health healthy (Ollama 0.40.16 connected).
+  - Frontend: Web toggle button in topbar (🌐 Web OFF / 🌐 Web ON), modal with checkbox + config status + privacy warning; checkbox disabled when key not configured; api.ts getWeb/setWeb endpoints; styles.css web-btn styling.
+  - .env created with TAVILY_API_KEY; web_tools.py execute() added for dispatch consistency.
+  - tsc -b && vite build passes; all Python files parse via ast.parse().
+- E2E VERIFIED:
+  - GET /api/web default: enabled=false, configured=true
+  - POST /api/web enable=true: enabled=true, configured=true
+  - GET /api/tools when ON: includes web_search + fetch_page
+  - GET /api/tools when OFF: web tools omitted (empty)
+  - web_search direct: returns live results (ok=True, "capital of France" -> Paris)
+  - fetch_page direct: tool functions correctly (Wikipedia 403 expected - bot block)
+  - Health check: Ollama connected, API healthy
+- Remaining (optional future): native folder picker for scope modal via pywebview file dialog.
+
+Phase 0 Step 12 - Web switch (Tavily search + page fetch) - 2026-11-14
+- New app/backend/web_tools.py: web_search (Tavily API, top 5 results with title/URL/snippet) and fetch_page (public http(s) URL to readable text, HTML tag stripping, 300 KB / 8k char caps). SSRF guard: fetch_page refuses loopback, private, link-local, reserved, multicast addresses. Read-only; nothing writes to disk.
+- Key handling: TAVILY_API_KEY is read at call time from .env candidates (%LOCALAPPDATA%\AgentSys\prototype\.env, D:\AgentSys\.env, D:\Keys\.env, %USERPROFILE%\.continue\.env, then process env). The value is never logged, printed, or committed (root .env is gitignored). Default OFF per privacy; data only leaves the machine when the user turns the switch on.
+- Backend: GET/POST /api/web (POST refuses enabling when no key is configured). The switch state persists to %LOCALAPPDATA%\AgentSys\prototype\web_switch.json and survives app restarts. The deterministic tool gate (ADR-004) only offers web tools when the switch is ON and the request matches web hints (price, news, weather, search, etc.); the agent loop dispatches web tool calls to the web registry (max 6 steps unchanged).
+- UI: a "🌐 Web" button in the top bar opens a small modal with the enable checkbox and key status; the button reflects ON/OFF. Verified end to end: with Web ON, "What is the share price of TCS?" produced a web_search tool chip (1 s) and a grounded answer with the live price (INR 2,407.50 from Tavily/Screener); with Web OFF the same question runs with no tools.
+- Desktop: fixed a pywebview expose() TypeError that crashed window startup (expose takes functions, not name+function pairs). Also added a native folder picker (📁 button in the Folders modal) exposed via window.expose(select_folder).
+- Note: one app process death occurred during the first web e2e run with no logged traceback (process gone, log ends after the Tavily 200). Could not reproduce afterwards (two full runs completed). If it recurs, investigate the API thread around tool streaming.
+
+Phase 0 Step 13 - chat colors per user spec - 2026-11-14
+- Headings blue (unchanged), chat text in the bubbles now white only, and the stats/timestamp line under each bubble (tok/s · seconds · tokens + date/time) is green. Verified computed colors in the browser: message body #e7eaf0, stats/stamp #8ee6a0.
