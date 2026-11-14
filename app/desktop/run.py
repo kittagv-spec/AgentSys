@@ -11,6 +11,7 @@ closing the window exits the app and all internal servers with it.
 
 from __future__ import annotations
 
+import faulthandler
 import logging
 import os
 import socket
@@ -38,6 +39,34 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(message)s",
 )
+
+# Crash evidence: pythonw dies silently on unhandled thread exceptions and on
+# native (C-level) faults, and this app had one unexplained death during a web
+# run (Phase 0 Step 22). faulthandler dumps tracebacks for fatal native faults;
+# the excepthooks catch unhandled Python exceptions in any thread.
+_fault_log = LOG_FILE.open("a", encoding="utf-8")
+faulthandler.enable(file=_fault_log)
+
+
+def _log_excipthook(kind: str, args) -> None:
+    exc_type, exc_value, exc_tb = args
+    logging.error(
+        "Unhandled %s exception in thread %s:\n%s", kind,
+        threading.current_thread().name,
+        "".join(traceback.format_exception(exc_type, exc_value, exc_tb)),
+    )
+
+
+def _sys_excepthook(exc_type, exc_value, exc_tb) -> None:
+    _log_excipthook("main-thread", (exc_type, exc_value, exc_tb))
+
+
+def _threading_excepthook(args) -> None:
+    _log_excipthook("worker", (args.exc_type, args.exc_value, args.exc_traceback))
+
+
+sys.excepthook = _sys_excepthook
+threading.excepthook = _threading_excepthook
 
 
 def port_in_use(port: int) -> bool:
@@ -132,6 +161,11 @@ def main() -> None:
     except Exception:
         logging.error("WebView2 window failed:\n%s", traceback.format_exc())
         raise
+    finally:
+        # Watchdog: this line in app.log means the window loop returned and the
+        # app is shutting down by choice. If a process death leaves NO exit
+        # line and NO fault/exception dump, the process died silently.
+        logging.info("AgentSys desktop app exited normally (window closed).")
 
 
 if __name__ == "__main__":
