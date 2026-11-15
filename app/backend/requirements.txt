@@ -6,3 +6,8 @@ pydantic==2.12.5
 plyer==2.1.0
 psutil==7.2.2
 pywebview==6.2.1
+# Installed in the 3.12 test env 2026-11-15 for parity with the 3.13 lockfile;
+# on 3.12 pip resolves httpx2 2.13.1 (2.16.0 requires Python >= 3.13) and the
+# Starlette TestClient deprecation warning remains (harmless, documented).
+httpx2==2.13.1
+build==1.5.0

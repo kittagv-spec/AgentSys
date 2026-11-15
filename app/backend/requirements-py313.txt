@@ -12,3 +12,9 @@ httpx==0.28.1
 onnxruntime==1.32.0
 psutil==7.2.2
 pypdf==7.1.0
+
+# Starlette TestClient compatibility; httpx2 2.16.0 is the version verified to
+# remove the anyio BlockingPortal deprecation warning on Python 3.13.
+httpx2==2.16.0
+# Transitive requirement of chromadb 1.5.9 (pip check clean with it installed).
+build==1.6.1

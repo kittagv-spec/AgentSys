@@ -343,3 +343,59 @@ Uninstall -> reinstall -> database preservation -> API token preservation -> his
 
 SmartScreen behaviour remains NOT VERIFIED because Windows Sandbox did not provide a reliable test environment for that check.
 
+
+## 16. Pytest temporary-directory ACL repair and regression — PASSED
+
+Date: 15-Nov-2026
+
+### ACL repair
+- Backed up original ACLs to `acl-backup-20261115`.
+- Reset ACLs on `D:\AgentSys\.pytest-tmp` and `%TEMP%\pytest-of-NXTGN`.
+- Processed 355 project-temp entries and 131 user-temp entries.
+- Zero ACL-reset failures.
+- Restored inherited permissions on both directory trees.
+- Removed stale pytest temporary directories.
+- Write/delete checks passed.
+
+### Pytest configuration
+- Corrected `pytest.ini` basetemp configuration.
+- Replaced the hard-coded Windows profile path with `.pytest-tmp`.
+- Avoided Windows backslash parsing problems.
+- Added `httpx2==2.13.0` for Starlette TestClient compatibility.
+- Retained existing `httpx` dependency for application networking.
+- `pip check` passed.
+- FastAPI TestClient import check passed.
+
+### Backend regression
+- Test collection: 102 tests.
+- Execution: 102 passed.
+- Duration: 13.07 seconds.
+- Failures: 0.
+- Errors: 0.
+- No Starlette TestClient deprecation warning.
+
+### Remaining observation
+- The original process responsible for changing the temporary-directory ACLs has not been identified.
+- ACL backups retained for recovery.
+
+Status: PASSED
+
+## 17. SmartScreen verification and public release — DEFERRED
+
+Date: 15-Nov-2026
+
+- AgentSys 0.1.6 installer and ZIP are validated.
+- GitHub publication is deferred until further notice.
+- No public repository or release has been created.
+- Genuine Edge download and SmartScreen verification remain pending.
+- Installer remains unsigned.
+- No Windows security settings have been changed.
+
+Resume when explicitly approved:
+1. Decide on public distribution while keeping source code private.
+2. Publish the release artifacts and SHA-256 checksums.
+3. Download through Microsoft Edge on the host machine.
+4. Verify Mark of the Web, signature and checksum.
+5. Record the actual SmartScreen response.
+
+Status: DEFERRED — NO PUBLICATION AUTHORIZED
