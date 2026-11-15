@@ -477,3 +477,6 @@ Phase 3.5/4/5 verification pass - 2026-11-15
 Final Sandbox acceptance complete - 2026-11-15
 - User ran the final 0.1.6 clean-shutdown test in Windows Sandbox: closed via desktop window X; AgentSysDesktop AND AgentSysBackend terminated; ports 8175/8176 released (both checks empty). PASS on all four criteria. This completes the 0.1.6 Sandbox acceptance series: install, startup, rendering, backend version, sidecar launch, clean shutdown + port release. Job Object supervision and the graceful-shutdown API are verified in the packaged build. Recorded in DoneNow.md section 9. Remaining before "host functional acceptance": DoneNow section 9 items 1-6 (Tavily search, Ollama discovery, chat/streaming, ingestion/indexing, retrieval/citations, web e2e) plus Sandbox upgrade/uninstall passes.
 
+Offline runtime acceptance (DoneNow section 14) - 2026-11-15
+- User verified in Sandbox on the installed 0.1.6: authenticated /api/runtime tools + recipes, offline echo run executed to completion (run 67de05425c8045839c036f1a0d4e9880), exact output, audit events run.created/run.plan/step.finished present, desktop Run Timeline rendering Complete/echo/ALLOW/0ms. Consistent with the Phase 3 source verified this session (policy ALLOW decision, audit_events table, ActivityTimeline). This extends Phase 3 acceptance from dev-suite to the packaged build.
+

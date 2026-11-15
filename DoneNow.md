@@ -268,3 +268,24 @@ Status: **Verified by source inspection 2026-11-15; one seeded-data Sandbox pass
   4. Run silent uninstall.
   5. Verify `%LOCALAPPDATA%\AgentSys\prototype\agentsys.db` still exists, then reinstall and confirm the conversation + reminder reappear in the UI.
 
+
+## 14. Offline Runtime and Desktop Timeline Acceptance — 0.1.6
+
+Date: 15 November 2026
+Environment: Windows Sandbox
+Result: PASS
+
+- Authenticated runtime tools and recipes endpoints.
+- Confirmed built-in echo tool and recipe.
+- Created and executed offline echo run without Ollama.
+- Run ID: 67de05425c8045839c036f1a0d4e9880
+- Execution state: complete.
+- Echo output verified exactly.
+- Audit events verified: run.created, run.plan, step.finished.
+- Desktop Run Timeline verified visually.
+- UI displayed Complete, echo, ALLOW, 0ms and the exact output.
+- No Ollama installation or external model service required.
+
+Conclusion: Offline runtime execution, audit recording and desktop timeline
+integration passed on AgentSys 0.1.6.
+
