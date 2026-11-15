@@ -188,4 +188,63 @@ def _register_builtins() -> None:
     ))
 
 
+def _register_file_tools() -> None:
+    """Register the read-only file tools as typed, path-scoped contracts.
+
+    The behaviour lives in ``tools.py`` (ADR-004 scope enforcement); the
+    contract adds the path scope so the policy engine can refuse a path outside
+    the approved folders before the tool ever runs.
+    """
+    try:
+        import tools as _file_tools
+    except Exception:  # pragma: no cover - tools.py always ships with the app
+        return
+
+    register(make_tool(
+        name="list_directory",
+        version="1",
+        description=(
+            "List a directory's subdirectories and files inside the approved "
+            "read scope. Use for questions like 'what files are in ...'."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string",
+                         "description": "Directory path (relative to an approved folder or absolute inside one)."},
+            },
+            "required": ["path"],
+        },
+        run=_file_tools._run_list_directory,
+        risk=RiskTier.SAFE,
+        side_effect=SideEffect.READ,
+        scopes=("path",),
+        idempotent=True,
+        owner="agentsys.tools.files",
+    ))
+    register(make_tool(
+        name="read_text_file",
+        version="1",
+        description=(
+            "Read a text file (first 32 KB) from inside the approved read scope."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "File path."},
+            },
+            "required": ["path"],
+        },
+        run=_file_tools._run_read_text_file,
+        risk=RiskTier.SAFE,
+        side_effect=SideEffect.READ,
+        scopes=("path",),
+        idempotent=True,
+        owner="agentsys.tools.files",
+    ))
+
+
+_register_file_tools()
+
+
 _register_builtins()

@@ -1222,6 +1222,16 @@ class RunCreateIn(BaseModel):
     steps: list[dict[str, Any]] = Field(default_factory=list)
     max_steps: int | None = None
     deadline_s: float | None = None
+    plan_mode: str = "auto"  # "auto" (recipe/model), "model", "recipe", "explicit"
+
+
+class PlanIn(BaseModel):
+    """Standalone planning request: goal -> plan, without creating a run."""
+    goal: str = Field(min_length=1, max_length=4000)
+    model: str | None = None
+    recipe: str | None = None
+    slots: dict[str, Any] = Field(default_factory=dict)
+    plan_mode: str = "auto"
 
 
 class ApprovalIn(BaseModel):
@@ -1254,6 +1264,44 @@ def _resolve_plan(body: "RunCreateIn") -> Plan:
     return plan
 
 
+async def _plan_auto(goal: str, model: str | None, recipe: str | None,
+                     slots: dict[str, Any], mode: str) -> tuple[Plan, str]:
+    """Resolve a plan for a natural-language goal (Phase 3.5).
+
+    ``auto``: recipe match first, then the local model planner, then an empty
+    plan (direct answer). ``model`` forces the model planner; ``recipe`` forces
+    recipe routing. Returns (plan, source) where source is recipe/model/none.
+    """
+    if recipe:
+        plan, name = runtime.plan_from_recipe(recipe, slots)
+        return plan, f"recipe:{name}"
+    if mode == "recipe":
+        matched = runtime.matched_recipe(goal)
+        if not matched:
+            raise HTTPException(status_code=400,
+                                detail="No recipe matches this goal.")
+        plan, name = runtime.plan_from_recipe(matched, slots)
+        return plan, f"recipe:{name}"
+
+    matched = runtime.matched_recipe(goal) if mode == "auto" else None
+    if matched and mode == "auto":
+        plan, name = runtime.plan_from_recipe(matched, slots)
+        return plan, f"recipe:{name}"
+
+    # Model planner (local Ollama). Provider is optional in tests.
+    provider = local_provider
+    try:
+        plan = await runtime.plan_from_goal_model(goal, provider=provider,
+                                                  model=model)
+        return plan, "model"
+    except PlanError:
+        if mode == "model":
+            raise HTTPException(status_code=422,
+                                detail="The model could not produce a valid plan.")
+        # auto falls back to an empty plan (direct answer path).
+        return Plan(steps=[], summary=goal.strip()[:600]), "none"
+
+
 @app.get("/api/runtime/tools")
 async def runtime_tools() -> dict[str, Any]:
     """Offered tools plus their risk tiers (transparency endpoint)."""
@@ -1268,11 +1316,39 @@ async def runtime_recipes() -> dict[str, Any]:
                          "slots": r.slots} for r in reg.all()]}
 
 
+@app.post("/api/runtime/plan")
+async def plan_run(body: PlanIn) -> dict[str, Any]:
+    """Resolve a natural-language goal into a validated, bounded plan.
+
+    Does not create a run. Recipe-first, then the local model planner; the
+    response is inspectable so the UI can show or edit it before execution.
+    """
+    try:
+        plan, source = await _plan_auto(body.goal, body.model, body.recipe,
+                                        body.slots, body.plan_mode)
+    except HTTPException:
+        raise
+    except (PlanError, ApprovalError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"plan": plan.model_dump(), "recipe": plan.recipe, "source": source}
+
+
 @app.post("/api/runtime/runs")
 async def create_run(body: RunCreateIn) -> dict[str, Any]:
-    """Create a planned run without executing it (inspectable plan)."""
+    """Create a planned run without executing it (inspectable plan).
+
+    Accepts an explicit recipe, explicit steps, or a natural-language goal
+    (resolved via the planner). The returned plan is inspectable.
+    """
     try:
-        plan = _resolve_plan(body)
+        if body.plan_mode == "explicit" or body.steps:
+            plan = _resolve_plan(body)
+            source = "explicit"
+        else:
+            plan, source = await _plan_auto(body.goal, body.model, body.recipe,
+                                            body.slots, body.plan_mode)
+    except HTTPException:
+        raise
     except (PlanError, ApprovalError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     budgets = _budgets_from(body)
@@ -1280,7 +1356,7 @@ async def create_run(body: RunCreateIn) -> dict[str, Any]:
         conversation_id=body.conversation_id, model=body.model, goal=body.goal,
         plan=plan, budgets=budgets)
     return {"run_id": run_id, "plan": plan.model_dump(),
-            "recipe": plan.recipe, "budgets": budgets.__dict__}
+            "recipe": plan.recipe, "source": source, "budgets": budgets.__dict__}
 
 
 @app.post("/api/runtime/runs/{run_id}/execute")
@@ -1290,7 +1366,13 @@ async def execute_run(run_id: str, body: RunCreateIn) -> StreamingResponse:
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found.")
     try:
-        plan = _resolve_plan(body)
+        if body.plan_mode == "explicit" or body.steps:
+            plan = _resolve_plan(body)
+        else:
+            plan, _source = await _plan_auto(body.goal, body.model, body.recipe,
+                                             body.slots, body.plan_mode)
+    except HTTPException:
+        raise
     except (PlanError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

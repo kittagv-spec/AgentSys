@@ -112,6 +112,24 @@ class RuntimeService:
         from planner import default_recipes
         return default_recipes()
 
+    # -- model planner (Phase 3.5) -------------------------------------------
+
+    async def plan_from_goal_model(self, goal: str, *,
+                                   provider: Any = None,
+                                   model: str | None = None,
+                                   repair: bool = True) -> Plan:
+        """Ask the local model to turn a goal into a bounded plan.
+
+        The model is an untrusted proposer (ADR-004): its output is parsed as
+        JSON, validated against :class:`Plan` and capped at
+        :data:`MAX_FREE_STEPS`. Invalid output gets one repair attempt, then a
+        :class:`PlanError` — the run then asks the user or fails cleanly
+        (Architecture §4.3). This never executes a tool; it only proposes.
+        """
+        from model_planner import propose_plan
+        return await propose_plan(goal, provider=provider, model=model,
+                                  repair=repair)
+
     # -- execution -----------------------------------------------------------
 
     def start_run(self, *, conversation_id: str | None, model: str | None,

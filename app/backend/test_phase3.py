@@ -147,7 +147,8 @@ def test_contract_rejects_bad_type():
 
 def test_registry_has_no_unknown_tool():
     assert tool_registry.get("does_not_exist") is None
-    assert set(tool_registry.names()) == {"calculate", "echo"}
+    assert set(tool_registry.names()) == {
+        "calculate", "echo", "list_directory", "read_text_file"}
 
 
 def test_calculator_is_safe_and_deterministic():
