@@ -491,3 +491,6 @@ DoneNow sections 16-17 verification pass - 2026-11-15
 - ACL-wedging root-cause process still unidentified (their note retained); acl-backup-20261115/ gitignored.
 - Section 17 (SmartScreen/public release DEFERRED) recorded as-is: no publication authorized, no repo/release created; resume steps documented. SmartScreen stays routed to the signing workstream.
 
+User ownership note 2 - 2026-11-15
+- Per user instruction: SmartScreen verification and public release/publishing are COMPLETELY SKIPPED for all agent work - the user will do them personally at their own free time. Do not attempt, prepare, or resume this workstream until explicitly asked. Same standing rule as the cloud-key tasks.
+

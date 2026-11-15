@@ -399,3 +399,5 @@ Resume when explicitly approved:
 5. Record the actual SmartScreen response.
 
 Status: DEFERRED — NO PUBLICATION AUTHORIZED
+
+> **Owner note (2026-11-15):** SmartScreen verification and any public release/publishing will be done **by the user personally, at their own timing**. Completely out of scope for all agent sessions — do not attempt, prepare, or resume this workstream, even the "resume steps" above, until the user explicitly takes it up.
