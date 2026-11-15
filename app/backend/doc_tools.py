@@ -1,0 +1,46 @@
+"""Runtime tool implementations for the Phase 4/5 knowledge base.
+
+These wrap :mod:`retrieval` so the agent can search the indexed documents as a
+SAFE, read-only step. The tool takes only the query and optional filters; the
+store is resolved from the service context. Path scope is not needed here —
+retrieval is bounded to the indexed corpus, not the filesystem.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ingestion_store import IngestionStore
+from retrieval import RetrievalMode, Router, search
+
+
+def _resolve_store() -> IngestionStore:
+    """Resolve the shared ingestion store from the app's Store singleton."""
+    import main
+    return IngestionStore(main.store)
+
+
+def _embed(texts: list[str]) -> list[list[float]]:
+    """Call Ollama from the runtime worker without an event-loop dependency."""
+    import asyncio
+    import main
+    return asyncio.run(main.client.embed(texts))
+
+
+def run_search(query: str, mode: str = "smart", limit: int = 8,
+               doc_kinds: list[str] | None = None) -> str:
+    """Search the indexed knowledge base and return a compact citation list."""
+    store = _resolve_store()
+    forced = None
+    if mode in ("off", "smart", "always"):
+        forced = RetrievalMode(mode)
+    filters: dict[str, Any] = {}
+    if doc_kinds:
+        filters["doc_kinds"] = list(doc_kinds)
+    result = search(store, query, mode=forced, limit=max(1, min(limit, 25)),
+                    filters=filters, embed=_embed)
+    if result.abstained:
+        return f"(no grounded match: {result.reason})"
+    lines = [f"[{i + 1}] {h.citation}" for i, h in enumerate(result.hits)]
+    snippet = result.hits[0].text[:300] if result.hits else ""
+    return "Results:\n" + "\n".join(lines) + "\n\nTop snippet:\n" + snippet

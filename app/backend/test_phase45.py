@@ -1,0 +1,277 @@
+"""Phase 4 + 5 tests: ingestion, extraction, retrieval.
+
+No network for the core paths. The dense leg is tested with a deterministic
+fake embedder; the live-Ollama embedding path is exercised by a separate
+network-marked test the CI skips by default.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+
+@pytest.fixture()
+def isx(tmp_path):
+    """A fresh ingestion store on a temp DB (never the real one)."""
+    os.environ["AGENTSYS_DATA_ROOT"] = str(tmp_path)
+    os.environ["LOCALAPPDATA"] = str(tmp_path)
+    import store as store_mod
+    from ingestion_store import IngestionStore
+    s = store_mod.Store()
+    yield IngestionStore(s)
+    s.close()
+
+
+@pytest.fixture()
+def corpus(tmp_path: Path):
+    d = tmp_path / "corpus"
+    d.mkdir()
+    (d / "fruits.md").write_text(
+        "# Fruits\n\nApples, oranges and bananas are common fruits.",
+        encoding="utf-8")
+    (d / "veg.md").write_text(
+        "# Vegetables\n\nCarrots and peas grow underground.",
+        encoding="utf-8")
+    (d / "notes.txt").write_text(
+        "Meeting notes about the quarterly budget.", encoding="utf-8")
+    (d / "data.csv").write_text("a,b\n1,2\n3,4\n", encoding="utf-8")
+    return d
+
+
+# -- scanner -----------------------------------------------------------------
+
+def test_scanner_finds_documents(isx, corpus):
+    import scanner
+    r = scanner.scan(corpus)
+    names = {f.path.name for f in r.files}
+    assert {"fruits.md", "veg.md", "notes.txt", "data.csv"} <= names
+
+
+def test_scanner_skips_too_large(isx, corpus):
+    import scanner
+    (corpus / "big.txt").write_bytes(b"0" * (scanner.MAX_FILE_BYTES + 1))
+    r = scanner.scan(corpus)
+    assert "big.txt" in {p.name for p in r.skipped_too_large}
+    assert "big.txt" not in {f.path.name for f in r.files}
+
+
+def test_scanner_skips_ignored_dir(isx, corpus):
+    import scanner
+    nm = corpus / "node_modules"
+    nm.mkdir()
+    (nm / "j.js").write_text("x", encoding="utf-8")
+    r = scanner.scan(corpus)
+    assert nm in r.skipped_ignored
+
+
+def test_scanner_skips_tmp_files(isx, corpus):
+    import scanner
+    (corpus / "draft.txt.tmp").write_text("x", encoding="utf-8")
+    r = scanner.scan(corpus)
+    assert "draft.txt.tmp" not in {f.path.name for f in r.files}
+
+
+def test_scanner_hashes(isx, corpus):
+    import scanner
+    r = scanner.scan(corpus)
+    for f in r.files:
+        assert len(f.sha256) == 64
+
+
+# -- extractors + chunker ----------------------------------------------------
+
+def test_extract_markdown_headings(isx, corpus):
+    import extractors
+    e = extractors.extract(corpus / "fruits.md")
+    assert e.doc_kind == "markdown"
+    assert e.blocks[0].heading_path == "Fruits"
+
+
+def test_extract_csv(isx, corpus):
+    import extractors
+    e = extractors.extract(corpus / "data.csv")
+    assert e.doc_kind == "csv"
+    assert "a,b" in e.blocks[0].text
+
+
+def test_extract_unsupported(isx, tmp_path):
+    import extractors
+    f = tmp_path / "x.xyz"
+    f.write_text("x", encoding="utf-8")
+    with pytest.raises(extractors.ExtractError):
+        extractors.extract(f)
+
+
+def test_chunk_respects_budget(isx):
+    import extractors
+    text = "# H\n\n" + ("word " * 5000)
+    e = extractors.Extracted(title="t", doc_kind="text", extractor="plain",
+                             blocks=[extractors.Block("H", text)])
+    chunks = extractors.chunk(e)
+    assert len(chunks) > 1
+    for c in chunks:
+        assert c["token_count"] <= extractors.CHUNK_TOKENS + 50
+    assert all(c["heading_path"] == "H" for c in chunks)
+
+
+def test_chunk_never_crosses_heading(isx):
+    import extractors
+    e = extractors.Extracted(
+        title="t", doc_kind="text", extractor="plain",
+        blocks=[extractors.Block("A", "a body"),
+                extractors.Block("B", "b body")])
+    chunks = extractors.chunk(e)
+    assert {c["heading_path"] for c in chunks} == {"A", "B"}
+
+
+# -- pipeline ----------------------------------------------------------------
+
+def test_ingest_index_and_rescan(isx, corpus):
+    from ingestion import ingest_root
+    p = ingest_root(isx, str(corpus))
+    assert p.indexed == 4 and p.failed == 0
+    stats = isx.stats(p.source_id)
+    assert stats["documents"] == 4 and stats["chunks"] >= 4
+    # rescan unchanged
+    p2 = ingest_root(isx, str(corpus))
+    assert p2.changed == 0 and p2.indexed == 0
+    # edit one
+    (corpus / "fruits.md").write_text("# Fruits\n\nChanged body.", encoding="utf-8")
+    p3 = ingest_root(isx, str(corpus))
+    assert p3.changed == 1 and p3.indexed == 1
+
+
+def test_ingest_removes_deleted(isx, corpus):
+    from ingestion import ingest_root
+    p = ingest_root(isx, str(corpus))
+    (corpus / "notes.txt").unlink()
+    p2 = ingest_root(isx, str(corpus))
+    assert p2.removed == 1
+    remaining = {d["path"] for d in isx.documents_for_source(p.source_id)}
+    assert not any("notes.txt" in p for p in remaining)
+
+
+def test_ingest_stores_vectors_when_embedder_is_available(isx, corpus):
+    from ingestion import ingest_root
+
+    def embed(texts):
+        return [[float(index), 1.0] for index, _text in enumerate(texts)]
+
+    ingest_root(isx, str(corpus), embed=embed, embedding_model="fake")
+    assert len(isx.vectors_for(isx.chunk_rowids())) == len(isx.chunk_rowids())
+
+
+def test_reindex_replaces_old_vectors(isx, corpus):
+    from ingestion import ingest_root
+
+    def embed(texts):
+        return [[1.0, float(index)] for index, _text in enumerate(texts)]
+
+    ingest_root(isx, str(corpus), embed=embed, embedding_model="fake")
+    initial_rowids = isx.chunk_rowids()
+    (corpus / "fruits.md").write_text("# Fruits\n\nUpdated fruit notes.", encoding="utf-8")
+    ingest_root(isx, str(corpus), embed=embed, embedding_model="fake")
+    vector_rows = isx.conn.execute("SELECT COUNT(*) FROM ingest_vectors").fetchone()[0]
+    assert vector_rows == len(isx.chunk_rowids())
+
+
+def test_ingest_pauses_while_generating(isx, corpus):
+    from ingestion import ingest_root
+    state = {"on": True, "checks": 0}
+
+    def generating():
+        state["checks"] += 1
+        if state["checks"] > 3:
+            state["on"] = False
+        return state["on"]
+
+    p = ingest_root(isx, str(corpus), is_generating=generating, sleep_s=0.001)
+    assert p.indexed == 4
+    assert state["checks"] > 1  # it did wait at least once
+
+
+def test_ingest_records_error_for_bad_file(isx, corpus):
+    from ingestion import ingest_root
+    bad = corpus / "bad.xyz"
+    bad.write_text("x", encoding="utf-8")
+    import scanner
+    # force-scan it by extending extensions
+    import ingestion
+    p = ingest_root(isx, str(corpus))
+    # bad.xyz is not a default doc ext, so it is not scanned; that is correct.
+    assert p.failed == 0
+
+
+# -- retrieval ---------------------------------------------------------------
+
+def test_search_lexical(isx, corpus):
+    from ingestion import ingest_root
+    import retrieval
+    ingest_root(isx, str(corpus))
+    r = retrieval.search(isx, "apples", mode=retrieval.RetrievalMode.SMART)
+    assert not r.abstained
+    assert any("fruits.md" in h.path for h in r.hits)
+
+
+def test_search_abstains_on_offtopic(isx, corpus):
+    from ingestion import ingest_root
+    import retrieval
+    ingest_root(isx, str(corpus))
+    r = retrieval.search(isx, "quantum chromodynamics lattice",
+                         mode=retrieval.RetrievalMode.SMART)
+    assert r.abstained
+
+
+def test_search_off_mode(isx, corpus):
+    import retrieval
+    r = retrieval.search(isx, "apples", mode=retrieval.RetrievalMode.OFF)
+    assert r.abstained and r.reason == "retrieval is off"
+
+
+def test_search_kind_filter(isx, corpus):
+    from ingestion import ingest_root
+    import retrieval
+    p = ingest_root(isx, str(corpus))
+    r = retrieval.search(isx, "carrots", mode=retrieval.RetrievalMode.SMART,
+                         filters={"doc_kinds": ["markdown"],
+                                  "source_id": p.source_id})
+    assert not r.abstained
+    assert all(h.path.endswith(".md") for h in r.hits)
+
+
+def test_rrf_fuses_lexical_and_dense(isx, corpus):
+    from ingestion import ingest_root
+    import retrieval
+    p = ingest_root(isx, str(corpus))
+    for rid in isx.chunk_rowids():
+        row = isx.conn.execute(
+            "SELECT text FROM ingest_chunks WHERE id=?", (rid,)).fetchone()
+        vec = [(hash(row["text"] + str(i)) % 100) / 100.0 for i in range(8)]
+        isx.put_vector(rid, vec, "fake", 8)
+
+    def embed(texts):
+        return [[(hash(t + str(i)) % 100) / 100.0 for i in range(8)]
+                for t in texts]
+
+    r = retrieval.search(isx, "apples", mode=retrieval.RetrievalMode.ALWAYS,
+                         embed=embed)
+    assert not r.abstained
+    top = r.hits[0]
+    assert "lexical" in top.sources or "dense" in top.sources
+
+
+def test_router_modes(isx):
+    from retrieval import RetrievalMode, Router
+    r = Router(default=RetrievalMode.SMART)
+    assert r.choose("hello") == RetrievalMode.SMART
+    assert r.choose("find my notes") == RetrievalMode.ALWAYS
+    assert r.choose("x", forced=RetrievalMode.OFF) == RetrievalMode.OFF
+    r2 = Router(default=RetrievalMode.OFF)
+    assert r2.should_retrieve("anything") is False

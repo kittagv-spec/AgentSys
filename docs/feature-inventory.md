@@ -1,6 +1,6 @@
 # AgentSys — Source-Based Feature Inventory
 
-**Date:** 2026-11-15 · **Version:** 0.1.1 (schema v5) · **Source:** actual code in `D:\AgentSys`, verified this session (65/65 tests on Python 3.12 & 3.13, frontend build, cloud-traffic verifier).
+**Date:** 2026-11-15 · **Version:** 0.1.1 (schema v6) · **Source:** actual code in `D:\AgentSys`, verified this session (Phase 3–5 local test suites, frontend build, cloud-traffic verifier).
 
 Purpose: an accurate distinction between implemented, partially implemented, planned, and untested features before any release-readiness claim.
 
@@ -18,6 +18,9 @@ Purpose: an accurate distinction between implemented, partially implemented, pla
 | Diagnostics + resource guard (free RAM, CPU, loaded models, +3 GB margin warning) | `main.py` | 65/65 tests; live check |
 | Security skeleton (API token auth, Host/Origin guard, correlation IDs, WAL checkpoint shutdown, sidecar + Job Object supervision, first-run wizard) | `main.py`, `desktop/sidecar.py`, `desktop/jobserver.py`, `desktop/run.py` | 65/65 tests; live 401/200 checks |
 | Phase 3 bounded runtime (14-state machine, durable journal, typed versioned contracts incl. AST `calculate`, deterministic policy, payload-bound approvals, recipe-first planner with 3-step free-form cap, run manager: per-tool timeout/deadline/retry/cancel/crash recovery, `/api/runtime/*` REST+SSE, ActivityTimeline UI) | `run_state.py`, `run_store.py`, `contracts.py`, `tool_registry.py`, `policy.py`, `planner.py`, `run_manager.py`, `runtime_service.py`, `components/ActivityTimeline.tsx` | 40/40 Phase 3 tests; exit record `docs/phase0/phase3-exit.md` |
+| Phase 3.5 model-as-planner | `model_planner.py`, `runtime_service.py`, `main.py`, `tool_registry.py` | 11 Phase 3.5 tests; exit record `docs/phase0/phase35-exit.md` |
+| Phase 4 document knowledge base | `scanner.py`, `extractors.py`, `ingestion.py`, `ingestion_store.py`, `main.py`, frontend Knowledge Base modal | 22 Phase 4/5 tests; frontend build; exit record `docs/phase0/phase45-exit.md` |
+| Phase 5 grounded retrieval | `retrieval.py`, `doc_tools.py`, `ingestion.py`, `ingestion_store.py` | Router, RRF, filters, abstention, SQLite vectors, and lexical fallback tested; exit record `docs/phase0/phase45-exit.md` |
 | Chat UI (markdown/GFM/code highlight/copy, regenerate, rename, export, model picker groups local/Ollama-cloud/OpenAI/Anthropic/Gemini, folders modal + native picker, web toggle, settings modal, diagnostics banner, timestamps, Phase 3 colors) | `app/frontend/src/*` | `npm run build` passes; browser-verified |
 | Packaging (portable ZIP, NSIS installer, MSI/WiX, install/uninstall scripts, backup/restore scripts) | `dist/`, `installer/`, `scripts/` | Silent install/upgrade/uninstall verified; hashes recorded in PendingList §3 |
 | CI (backend pytest 3.12+3.13, frontend build) | `.github/workflows/ci.yml` | Workflow committed |
@@ -27,9 +30,6 @@ Purpose: an accurate distinction between implemented, partially implemented, pla
 | Feature | State | Gap |
 |---|---|---|
 | Cloud adapters (live path) | Code complete; prior Gemini live capture succeeded (`gemini-3-flash-preview`) | Live OpenAI (429 quota), Anthropic (no key), `gemini-3.8-flash` (key restriction) — **user-owned, deferred until all phases complete** |
-| Document recipes | Framework + routing done | Stubbed to `echo` until Phase 4/5 retrieval tools exist |
-| Read-only file tools in Phase 3 runtime | Exist in `tools.py` (chat loop) | Not yet registered as versioned Phase 3 contracts |
-| Model-as-planner | `execute` endpoint takes a resolved `Plan`; manager is model-agnostic | Natural-language → plan wiring not connected |
 | MSI quality | Builds/installs correctly | ICE38/ICE64 per-user warnings accepted (HKCU keypath hardening pending) |
 | Config-JSON model/secret registry | Deferred by direction | Not started |
 
@@ -45,7 +45,7 @@ Purpose: an accurate distinction between implemented, partially implemented, pla
 
 ## 4. Planned (not started)
 
-Phases 4–10 per Execution Plan v1.3.2: document knowledge base, grounded retrieval (RRF, router Off/Smart/Always), memory, approved file actions, elevated integrations, cloud escalation, packaging & hardening.
+Phases 6–10 per Execution Plan v1.3.2: memory, approved file actions, elevated integrations, cloud escalation, packaging & hardening.
 
 ## 5. Known benchmark-evidence caveats (recorded, not blockers)
 

@@ -244,7 +244,41 @@ def _register_file_tools() -> None:
     ))
 
 
+def _register_retrieval_tool() -> None:
+    """Register the document search tool as a SAFE, read-only contract."""
+    try:
+        import doc_tools
+    except Exception:  # pragma: no cover
+        return
+    register(make_tool(
+        name="search_documents",
+        version="1",
+        description=(
+            "Search the indexed local knowledge base and return grounded "
+            "citations with a top snippet. Use for 'what do my documents say "
+            "about ...' questions. Returns an abstention message if nothing "
+            "matches."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search query."},
+                "mode": {"type": "string", "enum": ["off", "smart", "always"],
+                         "description": "Retrieval mode (default smart)."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 25},
+            },
+            "required": ["query"],
+        },
+        run=doc_tools.run_search,
+        risk=RiskTier.SAFE,
+        side_effect=SideEffect.READ,
+        idempotent=True,
+        owner="agentsys.tools.retrieval",
+    ))
+
+
 _register_file_tools()
+_register_retrieval_tool()
 
 
 _register_builtins()

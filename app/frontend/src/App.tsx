@@ -485,6 +485,23 @@ export default function App() {
   const [scopePath, setScopePath] = useState("");
   const [scopeError, setScopeError] = useState<string | null>(null);
 
+  // -- document knowledge base (Phase 4) ---------------------------------
+  const [knowledgeOpen, setKnowledgeOpen] = useState(false);
+  const [knowledgePath, setKnowledgePath] = useState("");
+  const [knowledgeSources, setKnowledgeSources] = useState<Array<{
+    id: string;
+    root: string;
+    display_name: string;
+  }>>([]);
+  const [knowledgeStats, setKnowledgeStats] = useState<Record<string, {
+    documents: number;
+    chunks: number;
+    bytes: number;
+  }>>({});
+  const [knowledgeBusy, setKnowledgeBusy] = useState(false);
+  const [knowledgeError, setKnowledgeError] = useState<string | null>(null);
+  const [knowledgeNotice, setKnowledgeNotice] = useState<string | null>(null);
+
   // -- web switch modal --------------------------------------------------
   const [webOpen, setWebOpen] = useState(false);
   const [webEnabled, setWebEnabled] = useState(false);
@@ -590,6 +607,95 @@ export default function App() {
       .catch((e) => setScopeError(String(e.message ?? e)));
   }, []);
 
+  const refreshKnowledge = useCallback(() => {
+    api.listIngestSources()
+      .then(async ({ sources }) => {
+        setKnowledgeSources(sources);
+        const entries = await Promise.all(sources.map(async (source) => {
+          const status = await api.getIngestStatus(source.id);
+          return [source.id, status.stats] as const;
+        }));
+        setKnowledgeStats(Object.fromEntries(entries));
+      })
+      .catch((e) => setKnowledgeError(String((e as Error).message ?? e)));
+  }, []);
+
+  const openKnowledge = useCallback(() => {
+    setKnowledgeError(null);
+    setKnowledgeNotice(null);
+    setKnowledgePath("");
+    refreshKnowledge();
+    setKnowledgeOpen(true);
+  }, [refreshKnowledge]);
+
+  const addKnowledgeSource = useCallback(async () => {
+    const path = knowledgePath.trim();
+    if (!path) return;
+    setKnowledgeBusy(true);
+    setKnowledgeError(null);
+    try {
+      await api.addScopeRoot(path);
+      await api.addIngestSource(path);
+      setKnowledgePath("");
+      setKnowledgeNotice("Folder added. Select Index to build its local search index.");
+      refreshKnowledge();
+    } catch (e) {
+      setKnowledgeError(String((e as Error).message ?? e));
+    } finally {
+      setKnowledgeBusy(false);
+    }
+  }, [knowledgePath, refreshKnowledge]);
+
+  const browseKnowledge = useCallback(async () => {
+    const picked = await api.selectFolder();
+    if (picked) setKnowledgePath(picked);
+  }, []);
+
+  const scanKnowledgeSource = useCallback(async (sourceId: string) => {
+    setKnowledgeBusy(true);
+    setKnowledgeError(null);
+    try {
+      const result = await api.scanIngestSource(sourceId);
+      setKnowledgeNotice(
+        `Scan found ${result.scanned} documents; ${result.changed} changed, ${result.removed} removed.`,
+      );
+    } catch (e) {
+      setKnowledgeError(String((e as Error).message ?? e));
+    } finally {
+      setKnowledgeBusy(false);
+    }
+  }, []);
+
+  const indexKnowledgeSource = useCallback(async (sourceId: string) => {
+    setKnowledgeBusy(true);
+    setKnowledgeError(null);
+    try {
+      const result = await api.indexIngestSource(sourceId);
+      setKnowledgeNotice(
+        `Index updated: ${result.progress.indexed} indexed, ${result.progress.changed} changed, ${result.progress.removed} removed.`,
+      );
+      refreshKnowledge();
+    } catch (e) {
+      setKnowledgeError(String((e as Error).message ?? e));
+    } finally {
+      setKnowledgeBusy(false);
+    }
+  }, [refreshKnowledge]);
+
+  const removeKnowledgeSource = useCallback(async (sourceId: string) => {
+    setKnowledgeBusy(true);
+    setKnowledgeError(null);
+    try {
+      await api.deleteIngestSource(sourceId);
+      setKnowledgeNotice("Folder removed from the knowledge base.");
+      refreshKnowledge();
+    } catch (e) {
+      setKnowledgeError(String((e as Error).message ?? e));
+    } finally {
+      setKnowledgeBusy(false);
+    }
+  }, [refreshKnowledge]);
+
   const openWeb = useCallback(() => {
     setWebError(null);
     setWebOpen(true);
@@ -693,6 +799,9 @@ export default function App() {
           <button type="button" className="scope-btn" onClick={openScope} title="Manage folders the agent may read">
             ⚙ Folders
           </button>
+          <button type="button" className="scope-btn" onClick={openKnowledge} title="Manage the local document knowledge base">
+            Knowledge base
+          </button>
           <button type="button" className={`web-btn ${webEnabled ? "on" : ""}`} onClick={openWeb} title={`Web search (${webConfigured ? "configured" : "not configured"})`}>
             {webEnabled ? "🌐 Web ON" : "🌐 Web OFF"}
           </button>
@@ -748,6 +857,52 @@ export default function App() {
                 <button type="button" onClick={addScope} disabled={!scopePath.trim()}>Add</button>
               </div>
               {scopeError && <div className="modal-error">⚠ {scopeError}</div>}
+            </div>
+          </div>
+        )}
+        {knowledgeOpen && (
+          <div className="modal-overlay" onClick={() => setKnowledgeOpen(false)}>
+            <div className="modal knowledge-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Knowledge base">
+              <div className="modal-head">
+                <h2>Knowledge base</h2>
+                <button type="button" className="modal-close" onClick={() => setKnowledgeOpen(false)} aria-label="Close">×</button>
+              </div>
+              <div className="modal-body">
+                <div className="scope-add">
+                  <input
+                    value={knowledgePath}
+                    onChange={(e) => setKnowledgePath(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && addKnowledgeSource()}
+                    placeholder="Folder to index"
+                    spellCheck={false}
+                  />
+                  <button type="button" onClick={browseKnowledge} title="Browse for a folder">📁</button>
+                  <button type="button" onClick={addKnowledgeSource} disabled={!knowledgePath.trim() || knowledgeBusy}>Add</button>
+                </div>
+                {knowledgeError && <div className="modal-error">⚠ {knowledgeError}</div>}
+                {knowledgeNotice && <div className="knowledge-notice">{knowledgeNotice}</div>}
+                <ul className="knowledge-list">
+                  {knowledgeSources.length === 0 && <li className="scope-empty">No indexed folders yet.</li>}
+                  {knowledgeSources.map((source) => {
+                    const stats = knowledgeStats[source.id];
+                    return (
+                      <li key={source.id}>
+                        <div className="knowledge-source">
+                          <span className="scope-path">{source.root}</span>
+                          <span className="knowledge-stats">
+                            {stats ? `${stats.documents} docs · ${stats.chunks} chunks` : "Loading status..."}
+                          </span>
+                        </div>
+                        <div className="knowledge-actions">
+                          <button type="button" onClick={() => scanKnowledgeSource(source.id)} disabled={knowledgeBusy}>Scan</button>
+                          <button type="button" onClick={() => indexKnowledgeSource(source.id)} disabled={knowledgeBusy}>Index</button>
+                          <button type="button" className="knowledge-remove" onClick={() => removeKnowledgeSource(source.id)} disabled={knowledgeBusy}>Remove</button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
             </div>
           </div>
         )}

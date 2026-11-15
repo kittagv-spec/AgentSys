@@ -113,6 +113,63 @@ export const api = {
       body: JSON.stringify({ path }),
     }).then((r) => jsonOrThrow<{ roots: string[] }>(r)),
 
+  listIngestSources: (): Promise<{ sources: Array<{
+    id: string;
+    root: string;
+    display_name: string;
+    created_at: number;
+    updated_at: number;
+  }> }> =>
+    apiFetch(`${API_BASE}/api/ingest/sources`).then((r) => jsonOrThrow(r)),
+
+  addIngestSource: (path: string): Promise<{ source: {
+    id: string;
+    root: string;
+    display_name: string;
+    created_at: number;
+    updated_at: number;
+  } }> =>
+    apiFetch(`${API_BASE}/api/ingest/sources`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    }).then((r) => jsonOrThrow(r)),
+
+  scanIngestSource: (sourceId: string): Promise<{
+    scanned: number;
+    changed: number;
+    removed: number;
+    skipped_reparse: number;
+    skipped_too_large: number;
+    errors: string[];
+  }> =>
+    apiFetch(`${API_BASE}/api/ingest/sources/${encodeURIComponent(sourceId)}/scan`, {
+      method: "POST",
+    }).then((r) => jsonOrThrow(r)),
+
+  indexIngestSource: (sourceId: string): Promise<{ progress: {
+    indexed: number;
+    changed: number;
+    removed: number;
+    failed: number;
+  } }> =>
+    apiFetch(`${API_BASE}/api/ingest/sources/${encodeURIComponent(sourceId)}/index`, {
+      method: "POST",
+    }).then((r) => jsonOrThrow(r)),
+
+  getIngestStatus: (sourceId: string): Promise<{ stats: {
+    documents: number;
+    chunks: number;
+    bytes: number;
+  } }> =>
+    apiFetch(`${API_BASE}/api/ingest/sources/${encodeURIComponent(sourceId)}/status`).then((r) =>
+      jsonOrThrow(r)),
+
+  deleteIngestSource: (sourceId: string): Promise<{ ok: boolean }> =>
+    apiFetch(`${API_BASE}/api/ingest/sources/${encodeURIComponent(sourceId)}`, {
+      method: "DELETE",
+    }).then((r) => jsonOrThrow(r)),
+
   getWeb: (): Promise<{ enabled: boolean; configured: boolean }> =>
     apiFetch(`${API_BASE}/api/web`).then((r) =>
       jsonOrThrow<{ enabled: boolean; configured: boolean }>(r)),

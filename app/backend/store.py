@@ -177,6 +177,78 @@ _MIGRATIONS: list[tuple[int, str]] = [
             ON step_approvals (used_at, expires_at);
         """,
     ),
+    (
+        6,
+        """
+        CREATE TABLE IF NOT EXISTS ingest_sources (
+            id           TEXT PRIMARY KEY,
+            root         TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            created_at   REAL NOT NULL,
+            updated_at   REAL NOT NULL,
+            UNIQUE(root)
+        );
+
+        CREATE TABLE IF NOT EXISTS ingest_documents (
+            id              TEXT PRIMARY KEY,
+            source_id       TEXT NOT NULL,
+            path            TEXT NOT NULL,
+            sha256          TEXT NOT NULL,
+            size_bytes      INTEGER NOT NULL,
+            mtime           REAL NOT NULL,
+            title           TEXT NOT NULL,
+            doc_kind        TEXT NOT NULL,
+            extractor       TEXT NOT NULL,
+            chunker_version TEXT NOT NULL,
+            status          TEXT NOT NULL,
+            chunk_count     INTEGER NOT NULL DEFAULT 0,
+            error           TEXT,
+            indexed_at      REAL,
+            created_at      REAL NOT NULL,
+            UNIQUE(source_id, path)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_ingest_documents_source
+            ON ingest_documents (source_id, path);
+        CREATE INDEX IF NOT EXISTS idx_ingest_documents_sha
+            ON ingest_documents (sha256);
+
+        CREATE TABLE IF NOT EXISTS ingest_chunks (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id       TEXT NOT NULL REFERENCES ingest_documents(id) ON DELETE CASCADE,
+            chunk_index  INTEGER NOT NULL,
+            heading_path TEXT NOT NULL,
+            text         TEXT NOT NULL,
+            token_count  INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(doc_id, chunk_index)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_ingest_chunks_doc
+            ON ingest_chunks (doc_id, chunk_index);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS ingest_chunks_fts USING fts5(
+            text,
+            heading_path,
+            doc_id UNINDEXED,
+            chunk_index UNINDEXED,
+            tokenize = 'unicode61'
+        );
+
+        CREATE TABLE IF NOT EXISTS ingest_manifest (
+            key          TEXT PRIMARY KEY,
+            value        TEXT NOT NULL,
+            updated_at   REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS ingest_vectors (
+            chunk_rowid INTEGER PRIMARY KEY,
+            dim         INTEGER NOT NULL,
+            model       TEXT NOT NULL,
+            vec         BLOB NOT NULL,
+            updated_at  REAL NOT NULL
+        );
+        """,
+    ),
 ]
 
 

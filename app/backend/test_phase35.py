@@ -110,3 +110,14 @@ def test_plan_rejects_unknown_tool():
     with pytest.raises(PlanError):
         __import__("asyncio").run(
             propose_plan("bad", provider=StubProvider([reply, reply])))
+
+
+def test_document_recipes_use_search_documents():
+    from planner import default_recipes
+
+    registry = default_recipes()
+    comparison = registry.get("compare_documents").make_plan({"topic": "budget"})
+    found = registry.get("find_across_files").make_plan({"query": "roadmap"})
+
+    assert [step.tool for step in comparison.steps] == ["search_documents", "search_documents"]
+    assert [step.tool for step in found.steps] == ["search_documents"]

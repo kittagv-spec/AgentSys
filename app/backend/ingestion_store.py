@@ -1,0 +1,228 @@
+"""Persistence for the Phase 4 document knowledge base.
+
+Owns the ``ingest_*`` tables (created by schema migration v6 in :mod:`store`).
+The vector column lives in ``ingest_vectors`` as a packed float32 blob so the
+SQLite default (ADR-005) needs no second store; cosine similarity is computed
+in :mod:`retrieval`.
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+import time
+from pathlib import Path
+from typing import Any, Iterable
+
+from store import Store
+
+
+def pack_vector(vec: list[float]) -> bytes:
+    """Pack a float list into a compact float32 blob."""
+    return struct.pack(f"<{len(vec)}f", *vec)
+
+
+def unpack_vector(blob: bytes) -> list[float]:
+    return list(struct.unpack(f"<{len(blob) // 4}f", blob))
+
+
+class IngestionStore:
+    """Thin DAO over the ingest tables. All times are epoch seconds."""
+
+    def __init__(self, store: Store):
+        self.store = store
+
+    @property
+    def conn(self):
+        return self.store._conn
+
+    # -- sources ------------------------------------------------------------
+
+    def add_source(self, root: str, display_name: str) -> dict[str, Any]:
+        now = time.time()
+        self.conn.execute(
+            "INSERT INTO ingest_sources (id, root, display_name, created_at, "
+            "updated_at) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(root) DO UPDATE SET display_name=excluded.display_name, "
+            "updated_at=excluded.updated_at",
+            (_new_id(), str(Path(root).resolve()), display_name, now, now))
+        self.conn.commit()
+        return self.get_source_by_root(str(Path(root).resolve()))
+
+    def get_source(self, source_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT * FROM ingest_sources WHERE id=?", (source_id,)).fetchone()
+        return dict(row) if row else None
+
+    def get_source_by_root(self, root: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT * FROM ingest_sources WHERE root=?", (root,)).fetchone()
+        return dict(row) if row else None
+
+    def list_sources(self) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM ingest_sources ORDER BY created_at").fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_source(self, source_id: str) -> None:
+        self.conn.execute(
+            "DELETE FROM ingest_documents WHERE source_id=?", (source_id,))
+        self.conn.execute(
+            "DELETE FROM ingest_sources WHERE id=?", (source_id,))
+        self.conn.commit()
+
+    # -- documents ----------------------------------------------------------
+
+    def existing_index(self, source_id: str) -> dict[str, dict[str, Any]]:
+        """Map path -> {id, sha256, mtime, status} for change detection."""
+        rows = self.conn.execute(
+            "SELECT id, path, sha256, mtime, status FROM ingest_documents "
+            "WHERE source_id=?", (source_id,)).fetchall()
+        return {r["path"]: dict(r) for r in rows}
+
+    def upsert_document(self, *, source_id: str, path: str, sha256: str,
+                        size_bytes: int, mtime: float, title: str,
+                        doc_kind: str, extractor: str,
+                        chunker_version: str) -> str:
+        now = time.time()
+        row = self.conn.execute(
+            "SELECT id FROM ingest_documents WHERE source_id=? AND path=?",
+            (source_id, path)).fetchone()
+        doc_id = row["id"] if row else _new_id()
+        self.conn.execute(
+            "INSERT INTO ingest_documents (id, source_id, path, sha256, "
+            "size_bytes, mtime, title, doc_kind, extractor, chunker_version, "
+            "status, chunk_count, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(source_id, path) DO UPDATE SET "
+            "sha256=excluded.sha256, size_bytes=excluded.size_bytes, "
+            "mtime=excluded.mtime, title=excluded.title, "
+            "doc_kind=excluded.doc_kind, extractor=excluded.extractor, "
+            "chunker_version=excluded.chunker_version, status=excluded.status, "
+            "chunk_count=excluded.chunk_count, error=NULL, indexed_at=NULL",
+            (doc_id, source_id, path, sha256, size_bytes, mtime, title,
+             doc_kind, extractor, chunker_version, "indexed", 0, now))
+        self.conn.commit()
+        return doc_id
+
+    def set_document_chunks(self, doc_id: str, chunks: list[dict]) -> list[int]:
+        """Replace a document's chunks, rebuild FTS rows, and return row ids."""
+        self.conn.execute(
+            "DELETE FROM ingest_vectors WHERE chunk_rowid IN "
+            "(SELECT id FROM ingest_chunks WHERE doc_id=?)", (doc_id,))
+        self.conn.execute("DELETE FROM ingest_chunks WHERE doc_id=?", (doc_id,))
+        self.conn.execute(
+            "DELETE FROM ingest_chunks_fts WHERE doc_id=?", (doc_id,))
+        rowids: list[int] = []
+        for c in chunks:
+            self.conn.execute(
+                "INSERT INTO ingest_chunks (doc_id, chunk_index, heading_path, "
+                "text, token_count) VALUES (?,?,?,?,?)",
+                (doc_id, c["chunk_index"], c["heading_path"], c["text"],
+                 c["token_count"]))
+            rowid = self.conn.execute(
+                "SELECT last_insert_rowid()").fetchone()[0]
+            rowids.append(rowid)
+            self.conn.execute(
+                "INSERT INTO ingest_chunks_fts (rowid, text, heading_path, "
+                "doc_id, chunk_index) VALUES (?,?,?,?,?)",
+                (rowid, c["text"], c["heading_path"], doc_id, c["chunk_index"]))
+        self.conn.execute(
+            "UPDATE ingest_documents SET chunk_count=?, status='indexed', "
+            "indexed_at=? WHERE id=?",
+            (len(chunks), time.time(), doc_id))
+        self.conn.commit()
+        return rowids
+
+    def set_document_error(self, doc_id: str, error: str) -> None:
+        self.conn.execute(
+            "UPDATE ingest_documents SET status='error', error=?, indexed_at=? "
+            "WHERE id=?", (error[:2000], time.time(), doc_id))
+        self.conn.commit()
+
+    def delete_document(self, doc_id: str) -> None:
+        self.conn.execute(
+            "DELETE FROM ingest_vectors WHERE chunk_rowid IN "
+            "(SELECT id FROM ingest_chunks WHERE doc_id=?)", (doc_id,))
+        self.conn.execute(
+            "DELETE FROM ingest_chunks_fts WHERE doc_id=?", (doc_id,))
+        self.conn.execute("DELETE FROM ingest_chunks WHERE doc_id=?", (doc_id,))
+        self.conn.execute("DELETE FROM ingest_documents WHERE id=?", (doc_id,))
+        self.conn.commit()
+
+    def document(self, doc_id: str) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT * FROM ingest_documents WHERE id=?", (doc_id,)).fetchone()
+        return dict(row) if row else None
+
+    def documents_for_source(self, source_id: str) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM ingest_documents WHERE source_id=? ORDER BY path",
+            (source_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    # -- vectors ------------------------------------------------------------
+
+    def put_vector(self, chunk_rowid: int, vec: list[float], model: str,
+                   dim: int) -> None:
+        self.conn.execute(
+            "INSERT INTO ingest_vectors (chunk_rowid, dim, model, vec, "
+            "updated_at) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(chunk_rowid) DO UPDATE SET dim=excluded.dim, "
+            "model=excluded.model, vec=excluded.vec, updated_at=excluded.updated_at",
+            (chunk_rowid, dim, model, pack_vector(vec), time.time()))
+        self.conn.commit()
+
+    def vectors_for(self, chunk_rowids: Iterable[int]) -> list[tuple[int, list[float]]]:
+        ids = list(chunk_rowids)
+        if not ids:
+            return []
+        q = ",".join("?" * len(ids))
+        rows = self.conn.execute(
+            f"SELECT chunk_rowid, vec FROM ingest_vectors "
+            f"WHERE chunk_rowid IN ({q})", ids).fetchall()
+        return [(r["chunk_rowid"], unpack_vector(r["vec"])) for r in rows]
+
+    def chunk_rowids(self) -> list[int]:
+        rows = self.conn.execute(
+            "SELECT id AS rowid FROM ingest_chunks ORDER BY id").fetchall()
+        return [r["rowid"] for r in rows]
+
+    # -- manifest -----------------------------------------------------------
+
+    def manifest_get(self, key: str) -> str | None:
+        row = self.conn.execute(
+            "SELECT value FROM ingest_manifest WHERE key=?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def manifest_set(self, key: str, value: str) -> None:
+        self.conn.execute(
+            "INSERT INTO ingest_manifest (key, value, updated_at) VALUES (?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            (key, value, time.time()))
+        self.conn.commit()
+
+    def manifest_get_json(self, key: str, default: Any = None) -> Any:
+        raw = self.manifest_get(key)
+        if raw is None:
+            return default
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return default
+
+    def manifest_set_json(self, key: str, value: Any) -> None:
+        self.manifest_set(key, json.dumps(value))
+
+    def stats(self, source_id: str) -> dict[str, Any]:
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS documents, "
+            "COALESCE(SUM(chunk_count),0) AS chunks, "
+            "COALESCE(SUM(size_bytes),0) AS bytes "
+            "FROM ingest_documents WHERE source_id=?", (source_id,)).fetchone()
+        return dict(row)
+
+
+def _new_id() -> str:
+    import uuid
+    return uuid.uuid4().hex

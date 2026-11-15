@@ -72,6 +72,45 @@ class OllamaClient:
         out.sort(key=lambda m: (m["cloud"], m["name"].lower()))
         return out
 
+    async def embed(self, texts: list[str], *, model: str = "nomic-embed-text:latest"
+                    ) -> list[list[float]]:
+        """Embed local text with Ollama's current batch embedding API.
+
+        The legacy endpoint fallback keeps AgentSys compatible with older
+        Ollama versions. Callers may catch :class:`OllamaError` and continue
+        with lexical-only retrieval when the external service is unavailable.
+        """
+        if not texts:
+            return []
+        try:
+            async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
+                response = await client.post(
+                    f"{self.base_url}/api/embed",
+                    json={"model": model, "input": texts},
+                )
+                if response.status_code == 404:
+                    vectors: list[list[float]] = []
+                    for text in texts:
+                        legacy = await client.post(
+                            f"{self.base_url}/api/embeddings",
+                            json={"model": model, "prompt": text},
+                        )
+                        legacy.raise_for_status()
+                        vectors.append(legacy.json()["embedding"])
+                    return vectors
+                response.raise_for_status()
+                data = response.json()
+                vectors = data.get("embeddings")
+                if not isinstance(vectors, list):
+                    raise OllamaError("Ollama returned an invalid embedding response.")
+                return vectors
+        except OllamaError:
+            raise
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            raise OllamaError(
+                "Cannot generate local embeddings — make sure Ollama and the embedding model are available."
+            ) from exc
+
     async def stream_chat(
         self,
         *,

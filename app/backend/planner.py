@@ -95,6 +95,7 @@ class Recipe:
     description: str
     slots: dict[str, str]
     build: Callable[[dict[str, Any]], Plan]
+    optional_slots: frozenset[str] = frozenset()
 
     def make_plan(self, slots: dict[str, Any]) -> Plan:
         unknown = sorted(set(slots) - set(self.slots))
@@ -102,7 +103,8 @@ class Recipe:
             raise PlanError(f"Recipe {self.name!r} got unknown slot(s): "
                             f"{', '.join(unknown)}.")
         missing = [k for k, v in self.slots.items()
-                   if k not in slots or slots[k] in (None, "")]
+                   if k not in self.optional_slots
+                   and (k not in slots or slots[k] in (None, ""))]
         if missing:
             raise PlanError(f"Recipe {self.name!r} is missing slot(s): "
                             f"{', '.join(missing)}.")
@@ -178,15 +180,45 @@ def _build_echo(slots: dict[str, Any]) -> Plan:
                 summary="Echo text through the runtime.")
 
 
-def default_recipes() -> RecipeRegistry:
-    """The Phase 3 recipe set.
+def _build_doc_search(slots: dict[str, Any]) -> Plan:
+    query = slots["query"]
+    return Plan(
+        steps=[PlanStep(tool="search_documents",
+                        args={"query": query, "mode": "smart"},
+                        note="Search the indexed knowledge base.")],
+        summary=f"Search documents for: {query}")
 
-    Document recipes (document question, compare, find across files) are wired
-    to the read-only echo tool for now: their real step order depends on the
-    Phase 4/5 document knowledge base, and a recipe must not claim a tool that
-    does not exist yet. The framework and the calculator recipe are the testable
-    Phase 3 deliverable; document recipes will swap in their retrieval steps
-    when those tools are registered.
+
+def _build_doc_compare(slots: dict[str, Any]) -> Plan:
+    return Plan(
+        steps=[PlanStep(tool="search_documents",
+                        args={"query": slots["topic"], "mode": "smart",
+                              "limit": 8},
+                        note="Retrieve passages to compare."),
+               PlanStep(tool="search_documents",
+                        args={"query": slots.get("topic2", slots["topic"]),
+                              "mode": "smart", "limit": 8},
+                        note="Retrieve a second set of passages.")],
+        summary=f"Compare documents on: {slots['topic']}")
+
+
+def _build_find_across_files(slots: dict[str, Any]) -> Plan:
+    query = slots["query"]
+    return Plan(
+        steps=[PlanStep(tool="search_documents",
+                        args={"query": query, "mode": "smart", "limit": 8},
+                        note="Find matching passages across indexed files.")],
+        summary=f"Find across files: {query}")
+
+
+def default_recipes() -> RecipeRegistry:
+    """The Phase 3/4 recipe set.
+
+    Document recipes (document question, compare, find across files) now route
+    to the real ``search_documents`` retrieval tool, which searches the Phase 4
+    knowledge base (FTS5 + optional dense, RRF-fused). The calculator recipe is
+    unchanged. Recipes fix the step order in code; the model only fills typed
+    slots, so they remain deterministic and testable without a model.
     """
     reg = RecipeRegistry()
     reg.add(Recipe(
@@ -199,4 +231,21 @@ def default_recipes() -> RecipeRegistry:
         description="Return text unchanged (diagnostic).",
         slots={"text": "Text to echo."},
         build=_build_echo))
+    reg.add(Recipe(
+        name="document_question",
+        description="Answer a question grounded in the indexed documents.",
+        slots={"query": "Question to answer from the documents."},
+        build=_build_doc_search))
+    reg.add(Recipe(
+        name="compare_documents",
+        description="Compare two topics across the indexed documents.",
+        slots={"topic": "First topic or aspect to compare.",
+               "topic2": "Second topic or aspect (optional)."},
+        build=_build_doc_compare,
+        optional_slots=frozenset({"topic2"})))
+    reg.add(Recipe(
+        name="find_across_files",
+        description="Find passages matching a query across indexed documents.",
+        slots={"query": "Text or topic to find."},
+        build=_build_find_across_files))
     return reg

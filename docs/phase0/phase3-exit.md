@@ -36,9 +36,8 @@
 | No tool starts after cancellation | Met | token checked between steps and inside the tool wrapper. |
 | Crash-recovery rules verified | Met | `test_recovery_expires_awaiting_approval`, `test_recovery_marks_resumable`, `test_restart_journal_survives_reopen`. |
 
-## Deferred / follow-up
+## Follow-up
 
-- Wiring the local Ollama model as the planner (proposal → plan) so runs can be created from natural language without a client-supplied plan. The manager, journal, policy and approvals are model-agnostic and tested with scripted runners; the HTTP `execute` endpoint accepts a resolved plan today.
-- Document recipes (document question, summarize, compare, find across files) are stubbed to the echo tool until the Phase 4/5 retrieval tools exist; the framework is in place and tested.
-- Path-scoped file tools (list_directory, read_text_file) are not yet registered as Phase 3 contracts; they remain in `tools.py` and can be wrapped when Phase 4/7 lands.
+- Phase 3.5 completed the local Ollama proposal-to-plan wiring and typed file-tool registration; see `docs/phase0/phase35-exit.md`.
+- Phases 4–5 replaced document `echo` recipes with the local knowledge-base retrieval contract; see `docs/phase0/phase45-exit.md`.
 - Schema migration v5 adds `step_approvals`; the existing ADR-009 `cloud_approvals` table is unchanged and both coexist.

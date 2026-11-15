@@ -1486,6 +1486,123 @@ async def runtime_recover() -> dict[str, Any]:
     return {"recovered": runtime.recover()}
 
 
+# -- Phase 4: document knowledge base -----------------------------------------
+#
+# Folder picking reuses the scope approval flow (/api/scope). Scanning and
+# ingestion are bounded to approved roots; the scanner refuses reparse points
+# and size limits. Ingestion runs at below-normal priority and cooperatively
+# pauses while a run is generating (ADR-004 / Architecture §9).
+
+class IngestSourceIn(BaseModel):
+    path: str = Field(min_length=1)
+    display_name: str | None = None
+
+
+class SearchIn(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    mode: str = "smart"
+    limit: int = 8
+    doc_kinds: list[str] | None = None
+
+
+def _ingestion_store() -> "IngestionStore":
+    from ingestion_store import IngestionStore
+    return IngestionStore(store)
+
+
+@app.get("/api/ingest/sources")
+async def list_ingest_sources() -> dict[str, Any]:
+    return {"sources": _ingestion_store().list_sources()}
+
+
+@app.post("/api/ingest/sources")
+async def add_ingest_source(body: IngestSourceIn) -> dict[str, Any]:
+    try:
+        _require_scope(body.path)
+        src = _ingestion_store().add_source(body.path,
+                                            body.display_name or "")
+    except ToolError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"source": src}
+
+
+@app.delete("/api/ingest/sources/{source_id}")
+async def delete_ingest_source(source_id: str) -> dict[str, Any]:
+    _ingestion_store().delete_source(source_id)
+    return {"ok": True}
+
+
+@app.post("/api/ingest/sources/{source_id}/scan")
+async def scan_ingest_source(source_id: str) -> dict[str, Any]:
+    """Scan without indexing — returns what would change."""
+    isx = _ingestion_store()
+    src = isx.get_source(source_id)
+    if src is None:
+        raise HTTPException(status_code=404, detail="Source not found.")
+    import scanner
+    result = scanner.scan(src["root"])
+    existing = isx.existing_index(source_id)
+    changed, removed = scanner.diff_for_index(result.files, existing)
+    return {
+        "scanned": len(result.files), "changed": len(changed),
+        "removed": len(removed),
+        "skipped_reparse": len(result.skipped_reparse),
+        "skipped_too_large": len(result.skipped_too_large),
+        "errors": result.errors[:20],
+    }
+
+
+@app.post("/api/ingest/sources/{source_id}/index")
+async def index_ingest_source(source_id: str) -> dict[str, Any]:
+    """Run the ingestion pipeline synchronously (bounded corpus)."""
+    isx = _ingestion_store()
+    src = isx.get_source(source_id)
+    if src is None:
+        raise HTTPException(status_code=404, detail="Source not found.")
+    from ingestion import ingest_root
+
+    def _generating() -> bool:
+        return any(r.get("state") in ("generating", "streaming")
+                   for r in run_store.list_runs(None, 20))
+
+    def _embed(texts: list[str]) -> list[list[float]]:
+        return asyncio.run(client.embed(texts))
+
+    prog = await asyncio.to_thread(
+        ingest_root, isx, src["root"], is_generating=_generating, embed=_embed)
+    return {"progress": prog.as_dict(), "stats": isx.stats(source_id)}
+
+
+@app.get("/api/ingest/sources/{source_id}/status")
+async def ingest_status(source_id: str) -> dict[str, Any]:
+    isx = _ingestion_store()
+    src = isx.get_source(source_id)
+    if src is None:
+        raise HTTPException(status_code=404, detail="Source not found.")
+    return {"source": src, "stats": isx.stats(source_id),
+            "documents": isx.documents_for_source(source_id)[:200]}
+
+
+@app.post("/api/search")
+async def search_documents(body: SearchIn) -> dict[str, Any]:
+    from retrieval import RetrievalMode, search
+    forced = RetrievalMode(body.mode) if body.mode in (
+        "off", "smart", "always") else None
+    filters = {"doc_kinds": body.doc_kinds} if body.doc_kinds else {}
+    def _embed(texts: list[str]) -> list[list[float]]:
+        return asyncio.run(client.embed(texts))
+
+    result = await asyncio.to_thread(
+        search, _ingestion_store(), body.query, mode=forced,
+        limit=max(1, min(body.limit, 25)), filters=filters, embed=_embed)
+    return result.as_dict()
+
+
+def _require_scope(path_str: str) -> None:
+    from tools import _resolve_in_scope
+    _resolve_in_scope(path_str)
+
+
 def main() -> None:  # pragma: no cover - convenience launcher
     import uvicorn
 
