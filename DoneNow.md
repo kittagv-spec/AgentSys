@@ -268,6 +268,8 @@ Status: **Verified by source inspection 2026-11-15; one seeded-data Sandbox pass
   4. Run silent uninstall.
   5. Verify `%LOCALAPPDATA%\AgentSys\prototype\agentsys.db` still exists, then reinstall and confirm the conversation + reminder reappear in the UI.
 
+> **Runtime proof COMPLETED 2026-11-15 — see section 15.**
+
 
 ## 14. Offline Runtime and Desktop Timeline Acceptance — 0.1.6
 
@@ -288,4 +290,56 @@ Result: PASS
 
 Conclusion: Offline runtime execution, audit recording and desktop timeline
 integration passed on AgentSys 0.1.6.
+
+
+## 15. Uninstall → Reinstall → Data Preservation → Run Recovery — 0.1.6
+
+Date: 15 November 2026
+Environment: Windows Sandbox
+Result: PASS
+
+- Reinstalled AgentSys 0.1.6 after a successful silent uninstall.
+- Existing user data directory retained; SQLite database unchanged
+  (agentsys.db SHA256: 94C8E7B2F73F506C25C8B17E443ECECADA50A5C09C3ED3AB78B512FAE3ED37FA).
+- Existing API token unchanged
+  (SHA256: 9A9888ED5337A392314E980A85DDE9F0BCBAAC96549692CEBE9C8509C15EBB7C).
+- Application launched successfully after reinstall.
+- Previous offline runtime run recovered in the Run Timeline: state Complete,
+  recipe echo, output AGENTSYS-0.1.6-OFFLINE-ECHO-TEST, decision ALLOW.
+
+Conclusion: uninstall → reinstall → database preservation → API token
+preservation → historical run recovery all verified in the packaged build.
+
+SmartScreen behaviour remains NOT VERIFIED — Windows Sandbox did not provide a
+reliable environment for that check; SmartScreen/MotW capture is routed to the
+code-signing workstream (PendingList §2.4) on the host PC.
+
+
+## 15. AgentSys 0.1.6 — Reinstall and Historical Recovery Acceptance
+
+Date: 2026-11-15
+
+Status: PASS
+
+Verified in Windows Sandbox:
+
+- Reinstalled AgentSys 0.1.6 after successful silent uninstall.
+- Existing user data directory was retained.
+- SQLite database remained unchanged.
+- Database SHA256:
+  94C8E7B2F73F506C25C8B17E443ECECADA50A5C09C3ED3AB78B512FAE3ED37FA
+- Existing API token remained unchanged.
+- API token SHA256:
+  9A9888ED5337A392314E980A85DDE9F0BCBAAC96549692CEBE9C8509C15EBB7C
+- Application launched successfully after reinstall.
+- Previous offline runtime diagnostic appeared in Run Timeline.
+- Recovered run state: Complete.
+- Recipe: echo.
+- Recovered output: AGENTSYS-0.1.6-OFFLINE-ECHO-TEST.
+- Tool decision: ALLOW.
+
+Conclusion:
+Uninstall -> reinstall -> database preservation -> API token preservation -> historical run recovery verified.
+
+SmartScreen behaviour remains NOT VERIFIED because Windows Sandbox did not provide a reliable test environment for that check.
 
