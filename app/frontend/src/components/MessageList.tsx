@@ -9,7 +9,6 @@ function CopyButton({ text }: { text: string }) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1200);
     };
-    // Clipboard API first; hidden-textarea fallback for restricted contexts.
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(text).then(mark).catch(() => fallbackCopy(text, mark));
     } else {
@@ -43,9 +42,12 @@ function Stats({ message }: { message: Message }) {
   const s = message.stats;
   if (!s || message.role !== "assistant") return null;
   const bits: string[] = [];
+  if (typeof s.first_token_s === "number") bits.push(`TTFT ${s.first_token_s.toFixed(2)}s`);
   if (s.tokens_per_s) bits.push(`${s.tokens_per_s.toFixed(1)} tok/s`);
-  if (s.elapsed_s) bits.push(`${s.elapsed_s.toFixed(1)}s`);
-  if (s.output_tokens) bits.push(`${s.output_tokens} tokens`);
+  if (s.elapsed_s) bits.push(`${s.elapsed_s.toFixed(2)}s`);
+  if (s.output_tokens) bits.push(`${s.output_tokens} out`);
+  if (s.prompt_tokens) bits.push(`${s.prompt_tokens} prompt`);
+  if (s.cloud) bits.push(`cloud${s.adapter ? `:${s.adapter}` : ""}`);
   if (!bits.length) return null;
   return (
     <div className="msg-stats">
@@ -55,7 +57,6 @@ function Stats({ message }: { message: Message }) {
   );
 }
 
-/** Local date + time, e.g. "13 Nov 2026, 09:41 PM". */
 function formatStamp(epochSeconds: number): string {
   return new Date(epochSeconds * 1000).toLocaleString(undefined, {
     day: "2-digit",
@@ -88,20 +89,23 @@ export function MessageList({
   messages,
   streaming,
   error,
+  onRegenerate,
 }: {
   messages: Message[];
   streaming: boolean;
   error: string | null;
+  onRegenerate?: (assistantMessageId: string) => void;
 }) {
   if (messages.length === 0 && !streaming) {
     return (
       <div className="empty-state">
         <h1>How can I help today?</h1>
-        <p>Runs entirely on your machine via Ollama — nothing leaves it unless a cloud model is selected.</p>
-        <p className="empty-sub">The agent can check the time and list or read files in approved folders (read-only).</p>
+        <p>Runs locally via Ollama by default — nothing leaves this machine unless you explicitly use a cloud/web feature.</p>
+        <p className="empty-sub">Streaming chat, history, markdown/code copy, export, and approved read-only tools are available.</p>
       </div>
     );
   }
+  const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant" && !m.id.startsWith("local-"));
   return (
     <div className="messages">
       {messages.map((m) => (
@@ -110,9 +114,16 @@ export function MessageList({
           <div className="msg-body">
             {m.role === "assistant" ? <Markdown text={m.content} /> : m.content}
             {m.content && <CopyButton text={m.content} />}
+            {m.role === "assistant" && onRegenerate && !streaming && lastAssistant?.id === m.id && (
+              <button type="button" className="msg-copy msg-regenerate" onClick={() => onRegenerate(m.id)} aria-label="Regenerate response">
+                Regenerate
+              </button>
+            )}
           </div>
           <Stats message={m} />
-          <div className="msg-stamp">{formatStamp(m.created_at)}</div>
+          <div className="msg-stamp" title={m.created_at_utc ? `UTC ${m.created_at_utc}` : undefined}>
+            {formatStamp(m.created_at)}{m.created_at_utc ? ` · UTC ${m.created_at_utc.slice(11, 16)}` : ""}
+          </div>
         </div>
       ))}
       {streaming && <div className="typing-cursor" aria-hidden="true" />}

@@ -4,9 +4,11 @@
 # spike (imports + function tests). The desktop shell stays on Python 3.12 —
 # its lockfile is app/backend/requirements.txt (pywebview 6.2.1 works there).
 fastapi==0.162.7
+plyer==2.1.0
 uvicorn==0.54.0
 pydantic==2.14.3
 chromadb==1.5.9
 httpx==0.28.1
 onnxruntime==1.32.0
+psutil==7.2.2
 pypdf==7.1.0

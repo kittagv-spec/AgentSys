@@ -35,7 +35,7 @@ export function Composer({
           ref={ref}
           rows={1}
           value={text}
-          placeholder={disabled ? "Select a model to start…" : "Message AgentSys…"}
+          placeholder={disabled ? "Select a local model to start…" : "Message AgentSys…"}
           disabled={disabled}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -62,7 +62,7 @@ export function Composer({
         )}
       </div>
       <div className="composer-hint">
-        Enter to send · Shift+Enter for a new line · agent can read approved folders (read-only, max 6 tool steps)
+        Enter to send · Shift+Enter for newline · local streaming chat with history, cancel, and metrics
       </div>
     </div>
   );

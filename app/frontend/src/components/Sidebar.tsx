@@ -16,6 +16,7 @@ export function Sidebar({
   onNewChat,
   onDelete,
   onExport,
+  onRename,
 }: {
   conversations: ConversationSummary[];
   activeId: string | null;
@@ -24,6 +25,7 @@ export function Sidebar({
   onNewChat: () => void;
   onDelete: (id: string) => void;
   onExport: (id: string) => void;
+  onRename: (id: string, title: string) => void;
 }) {
   return (
     <aside className="sidebar">
@@ -46,8 +48,23 @@ export function Sidebar({
             tabIndex={0}
             onKeyDown={(e) => e.key === "Enter" && onSelect(c.id)}
           >
-            <div className="conversation-title">{c.title}</div>
-            <div className="conversation-meta">{relativeTime(c.updated_at * 1000)}</div>
+            <div className="conversation-title" title={c.title}>{c.title}</div>
+            <div className="conversation-meta" title={c.updated_at_utc ? `UTC ${c.updated_at_utc}` : undefined}>
+              {relativeTime(c.updated_at * 1000)}
+            </div>
+            <button
+              type="button"
+              className="conversation-export"
+              aria-label="Rename conversation"
+              title="Rename"
+              onClick={(e) => {
+                e.stopPropagation();
+                const next = window.prompt("Rename conversation", c.title);
+                if (next && next.trim() && next.trim() !== c.title) onRename(c.id, next.trim());
+              }}
+            >
+              ✎
+            </button>
             <button
               type="button"
               className="conversation-export"

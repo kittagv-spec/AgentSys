@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  backend:
+    name: Backend (Python ${{ matrix.python-version }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install backend lockfile (3.13)
+        if: matrix.python-version == '3.13'
+        run: python -m pip install -r app/backend/requirements-py313.txt
+      - name: Install backend lockfile (3.12)
+        if: matrix.python-version == '3.12'
+        run: python -m pip install -r app/backend/requirements.txt
+      - name: Install test runner
+        run: python -m pip install pytest==9.1.1
+      - name: Run backend smoke tests
+        run: python -m pytest app/backend/test_smoke.py -q
+      - name: Verify cloud traffic (offline)
+        run: python scripts/verify_cloud_traffic.py
+
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install dependencies
+        working-directory: app/frontend
+        run: npm ci
+      - name: Build
+        working-directory: app/frontend
+        run: npm run build

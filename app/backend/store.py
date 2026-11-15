@@ -6,6 +6,7 @@ behind a configurable data-root abstraction (AGENTSYS_DATA_ROOT overrides it).
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import time
@@ -14,29 +15,103 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS conversations (
-    id         TEXT PRIMARY KEY,
-    title      TEXT NOT NULL,
-    model      TEXT,
-    created_at REAL NOT NULL,
-    updated_at REAL NOT NULL
-);
+_MIGRATIONS: list[tuple[int, str]] = [
+    (
+        1,
+        """
+        CREATE TABLE IF NOT EXISTS conversations (
+            id         TEXT PRIMARY KEY,
+            title      TEXT NOT NULL,
+            model      TEXT,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
 
-CREATE TABLE IF NOT EXISTS messages (
-    id              TEXT PRIMARY KEY,
-    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-    role            TEXT NOT NULL CHECK (role IN ('user','assistant','system')),
-    content         TEXT NOT NULL,
-    model           TEXT,
-    stats           TEXT,
-    created_at      REAL NOT NULL
-);
+        CREATE TABLE IF NOT EXISTS messages (
+            id              TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            role            TEXT NOT NULL CHECK (role IN ('user','assistant','system')),
+            content         TEXT NOT NULL,
+            model           TEXT,
+            stats           TEXT,
+            created_at      REAL NOT NULL
+        );
 
-CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages (conversation_id, created_at);
-"""
+        CREATE INDEX IF NOT EXISTS idx_messages_conversation
+            ON messages (conversation_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS reminders (
+            id          TEXT PRIMARY KEY,
+            title       TEXT NOT NULL,
+            due_at      REAL NOT NULL,
+            active      INTEGER NOT NULL DEFAULT 1,
+            created_at  REAL NOT NULL,
+            notified_at REAL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_reminders_active
+            ON reminders (active, due_at);
+        """,
+    ),
+    (
+        2,
+        """
+        CREATE TABLE IF NOT EXISTS settings (
+            key        TEXT PRIMARY KEY,
+            value      TEXT NOT NULL,
+            updated_at REAL NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS feature_switches (
+            key        TEXT PRIMARY KEY,
+            enabled    INTEGER NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        """,
+    ),
+    (
+        3,
+        """
+        CREATE TABLE IF NOT EXISTS cloud_approvals (
+            id              TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL,
+            model           TEXT NOT NULL,
+            messages        TEXT NOT NULL,
+            payload_hash    TEXT NOT NULL,
+            created_at      REAL NOT NULL,
+            expires_at      REAL NOT NULL,
+            used_at         REAL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_cloud_approvals_active
+            ON cloud_approvals (used_at, expires_at);
+        """,
+    ),
+    (
+        4,
+        """
+        ALTER TABLE cloud_approvals
+            ADD COLUMN adapter TEXT NOT NULL DEFAULT 'openai';
+        """,
+    ),
+]
 
 
+def _init_schema(conn: sqlite3.Connection) -> int:
+    """Apply pending migrations. Returns the resulting schema version."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
+    row = conn.execute("SELECT COALESCE(MAX(version), 0) AS v FROM schema_version").fetchone()
+    current = int(row["v"]) if row else 0
+    for version, script in _MIGRATIONS:
+        if version > current:
+            conn.executescript(script)
+            conn.execute(
+                "INSERT OR REPLACE INTO schema_version (version) VALUES (?)",
+                (version,))
+            current = version
+    conn.commit()
+    return current
 def data_root() -> Path:
     """Resolve the AgentSys data root (ADR-001), overridable for tests."""
     root = os.environ.get("AGENTSYS_DATA_ROOT")
@@ -67,8 +142,7 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.execute("PRAGMA journal_mode = WAL")
-        self._conn.executescript(_SCHEMA)
-        self._conn.commit()
+        self.schema_version = _init_schema(self._conn)
 
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
@@ -78,6 +152,161 @@ class Store:
         except Exception:
             self._conn.rollback()
             raise
+
+    def close(self) -> None:
+        """Checkpoint WAL and close the database (crash-safe shutdown)."""
+        try:
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception:
+            pass
+        self._conn.close()
+
+    # -- settings / feature switches ---------------------------------------
+
+    def get_setting(self, key: str, default: str | None = None) -> str | None:
+        row = self._conn.execute(
+            "SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self._tx() as tx:
+            tx.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value,"
+                " updated_at = excluded.updated_at",
+                (key, value, time.time()))
+
+    def list_settings(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT key, value, updated_at FROM settings ORDER BY key").fetchall()
+        return [dict(r) for r in rows]
+
+    def get_switch(self, key: str, default: bool = False) -> bool:
+        row = self._conn.execute(
+            "SELECT enabled FROM feature_switches WHERE key = ?", (key,)).fetchone()
+        return bool(row["enabled"]) if row else default
+
+    def set_switch(self, key: str, enabled: bool) -> None:
+        with self._tx() as tx:
+            tx.execute(
+                "INSERT INTO feature_switches (key, enabled, updated_at)"
+                " VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET"
+                " enabled = excluded.enabled, updated_at = excluded.updated_at",
+                (key, 1 if enabled else 0, time.time()))
+
+    def list_switches(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT key, enabled, updated_at FROM feature_switches ORDER BY key"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    # -- cloud approvals (ADR-009: payload-bound, expiring, one-time) ------
+
+    def create_cloud_approval(self, conversation_id: str, model: str,
+                              messages: list[dict[str, str]], payload_hash: str,
+                              expires_at: float,
+                              adapter: str = "openai") -> dict[str, Any]:
+        approval_id = uuid.uuid4().hex
+        with self._tx() as tx:
+            tx.execute(
+                "INSERT INTO cloud_approvals"
+                " (id, conversation_id, model, adapter, messages, payload_hash,"
+                "  created_at, expires_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (approval_id, conversation_id, model, adapter,
+                 json.dumps(messages), payload_hash, time.time(), expires_at))
+        return {"id": approval_id, "model": model, "adapter": adapter,
+                "messages": messages, "expires_at": expires_at}
+
+    def get_cloud_approval(self, approval_id: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT * FROM cloud_approvals WHERE id = ?", (approval_id,)).fetchone()
+        if not row:
+            return None
+        data = dict(row)
+        data["messages"] = json.loads(data["messages"])
+        return data
+
+    def claim_cloud_approval(self, approval_id: str) -> bool:
+        """Atomically mark an approval used. False if missing/used/expired."""
+        now = time.time()
+        with self._tx() as tx:
+            cur = tx.execute(
+                "UPDATE cloud_approvals SET used_at = ?"
+                " WHERE id = ? AND used_at IS NULL AND expires_at > ?",
+                (now, approval_id, now))
+            return cur.rowcount == 1
+
+    def count_recent_cloud_approvals(self, conversation_id: str,
+                                     since: float) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM cloud_approvals"
+            " WHERE conversation_id = ? AND created_at >= ?",
+            (conversation_id, since)).fetchone()
+        return int(row["n"])
+
+    def list_cloud_approvals(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Recent approval audit rows (no prompt/payload; ADR-009)."""
+        now = time.time()
+        rows = self._conn.execute(
+            "SELECT id, conversation_id, model, adapter, created_at,"
+            "       expires_at, used_at"
+            " FROM cloud_approvals ORDER BY created_at DESC LIMIT ?",
+            (max(1, min(int(limit), 200)),)).fetchall()
+        out = []
+        for row in rows:
+            item = dict(row)
+            if item["used_at"] is not None:
+                item["status"] = "used"
+            elif item["expires_at"] <= now:
+                item["status"] = "expired"
+            else:
+                item["status"] = "pending"
+            out.append(item)
+        return out
+
+    # -- reminders ---------------------------------------------------------
+
+    def list_reminders(self) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT id, title, due_at, active, created_at, notified_at"
+            " FROM reminders ORDER BY due_at").fetchall()
+        return [dict(r) for r in rows]
+
+    def get_reminder(self, rid: str) -> dict[str, Any] | None:
+        row = self._conn.execute(
+            "SELECT id, title, due_at, active, created_at, notified_at"
+            " FROM reminders WHERE id = ?", (rid,)).fetchone()
+        return dict(row) if row else None
+
+    def create_reminder(self, title: str, due_at: float) -> dict[str, Any]:
+        rid = _new_id()
+        now = time.time()
+        with self._tx() as tx:
+            tx.execute(
+                "INSERT INTO reminders (id, title, due_at, active, created_at, notified_at)"
+                " VALUES (?, ?, ?, 1, ?, NULL)",
+                (rid, title.strip()[:200], due_at, now))
+        return self.get_reminder(rid)
+
+    def delete_reminder(self, rid: str) -> bool:
+        with self._tx() as tx:
+            cur = tx.execute("DELETE FROM reminders WHERE id = ?", (rid,))
+        return cur.rowcount > 0
+
+    def toggle_reminder(self, rid: str) -> bool:
+        r = self.get_reminder(rid)
+        if not r:
+            return False
+        active = 0 if r["active"] else 1
+        with self._tx() as tx:
+            tx.execute("UPDATE reminders SET active = ? WHERE id = ?", (active, rid))
+        return True
+
+    def mark_reminder_notified(self, rid: str, when: float) -> None:
+        """Record that the scheduler fired this reminder."""
+        with self._tx() as tx:
+            tx.execute("UPDATE reminders SET notified_at = ? WHERE id = ?", (when, rid))
 
     # -- conversations ----------------------------------------------------
 
@@ -97,18 +326,55 @@ class Store:
             " (SELECT content FROM messages m WHERE m.conversation_id = c.id"
             "  ORDER BY m.created_at DESC LIMIT 1) AS preview"
             " FROM conversations c ORDER BY c.updated_at DESC").fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["created_at_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(d["created_at"])))
+            d["updated_at_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(d["updated_at"])))
+            out.append(d)
+        return out
 
     def get_conversation(self, conversation_id: str) -> dict[str, Any] | None:
         row = self._conn.execute(
             "SELECT id, title, model, created_at, updated_at FROM conversations WHERE id = ?",
             (conversation_id,)).fetchone()
-        return dict(row) if row else None
+        if not row:
+            return None
+        d = dict(row)
+        d["created_at_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(d["created_at"])))
+        d["updated_at_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(d["updated_at"])))
+        return d
 
     def delete_conversation(self, conversation_id: str) -> bool:
         with self._tx() as tx:
             cur = tx.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
         return cur.rowcount > 0
+
+    def rename_conversation(self, conversation_id: str, title: str) -> dict[str, Any] | None:
+        conv = self.get_conversation(conversation_id)
+        if not conv:
+            return None
+        title = (title or "").strip()[:120] or conv.get("title") or "New chat"
+        with self._tx() as tx:
+            tx.execute("UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
+                       (title, time.time(), conversation_id))
+        return self.get_conversation(conversation_id)
+
+    def truncate_messages_from(self, conversation_id: str, message_id: str) -> bool:
+        row = self._conn.execute(
+            "SELECT created_at, rowid FROM messages WHERE id = ? AND conversation_id = ?",
+            (message_id, conversation_id)).fetchone()
+        if not row:
+            return False
+        created_at = float(row["created_at"])
+        rowid = int(row["rowid"])
+        with self._tx() as tx:
+            tx.execute(
+                "DELETE FROM messages WHERE conversation_id = ? AND (created_at > ? OR (created_at = ? AND rowid >= ?))",
+                (conversation_id, created_at, created_at, rowid))
+            tx.execute("UPDATE conversations SET updated_at = ? WHERE id = ?",
+                       (time.time(), conversation_id))
+        return True
 
     # -- messages ---------------------------------------------------------
 
@@ -117,7 +383,7 @@ class Store:
         now = time.time()
         msg = {"id": _new_id(), "conversation_id": conversation_id, "role": role,
                "content": content, "model": model,
-               "stats": str(stats) if stats is None else _dump_stats(stats),
+               "stats": _dump_stats(stats) if stats is not None else None,
                "created_at": now}
         with self._tx() as tx:
             tx.execute(
@@ -144,6 +410,8 @@ class Store:
         for r in rows:
             d = dict(r)
             d["stats"] = _load_stats(d["stats"])
+            d["created_at_utc"] = time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(d.get("created_at") or 0.0)))
             out.append(d)
         return out
 

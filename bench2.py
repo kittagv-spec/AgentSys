@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
-"""AgentSys Phase 0 benchmark, round 2 (stdlib only; talks to local Ollama).
+"""AgentSys Phase 0 benchmark v2.1 (stdlib only; talks to local Ollama).
 
-Fixes from round 1:
-  * cold prefill is measured on UNIQUE prompts (round 1 repeated one prompt, so p50 was a cache hit; each size now runs twice to separate warm-up from steady state)
-  * agent-loop pattern: stable prefix + growing observations, step by step (what the real loop does)
-  * RAM from /api/ps (model size resident) plus system free RAM, not the ollama.exe working set
-  * thinking-mode output is read from the 'thinking' field (round 1 mis-scored it as empty)
-  * tool test is 20 cases and also checks the required argument is present
+Round 3 protocol (section 6.3, Execution Plan v1.3.2):
+  * clean run: close browsers/IDEs/AI tools, stop loaded models, confirm >=10 GB free,
+    then run python bench2.py --models phi4-mini:4b gemma3:4b qwen3.5:4b qwen3.5:2b-unsloth --ctx 4096
+  * typical-desktop run: same command with --force while usual applications are open
 
-Usage:  python bench2.py --models phi4-mini:4b gemma3:4b qwen3.5:4b qwen3.5:2b --ctx 4096
-Close other apps, use mains power, leave the PC idle while it runs.
+Fixes from round 2:
+  * cold prefill measured on UNIQUE prompts (each size runs twice to separate warm-up from steady state)
+  * agent-loop pattern: stable prefix + growing observations, step by step
+  * RAM from /api/ps (model size resident) plus system free RAM
+  * thinking-mode output read from the 'thinking' field
+  * tool test checks required argument presence
+  * --force skips machine-state checks (for typical-desktop run)
+  * checks ollama ps and stops loaded models before benchmarking (clean run)
+
+Usage:
+  Clean run:    python bench2.py --models phi4-mini:4b gemma3:4b qwen3.5:4b qwen3.5:2b-unsloth --ctx 4096 --out bench_clean.jsonl
+  Typical run:  python bench2.py --models phi4-mini:4b gemma3:4b qwen3.5:4b qwen3.5:2b-unsloth --ctx 4096 --force --out bench_typical.jsonl
 """
 import argparse, json, random, statistics as st, string, subprocess, time, urllib.error, urllib.request
 
 CFG = {"host": "http://127.0.0.1:11434"}
+MIN_FREE_GB = 10.0  # section 6.3: confirm at least 10 GB free before a clean run
 
 def call(path, body=None, timeout=1200):
     req = urllib.request.Request(CFG["host"] + path, data=json.dumps(body).encode() if body is not None else None,
@@ -68,7 +77,30 @@ def unload(model):
     except Exception:
         pass
 
-def nonce():
+def stop_loaded_models():
+    try:
+        models = get_json("/api/ps").get("models", [])
+        for m in models:
+            name = m.get("name") or m.get("model")
+            if name:
+                try:
+                    unload(name)
+                    print(f"   Unloaded model: {name}")
+                except Exception:
+                    pass
+    except Exception as e:
+        print(f"   Warning: could not query /api/ps: {e}")
+
+def free_ram_gb():
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command",
+              "[math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1MB,2)"],
+              capture_output=True, text=True, timeout=20).stdout.strip()
+        return round(float(out) / 1024, 2) if out else None
+    except Exception:
+        return None
+
+def resident_and_free_ram(model):
     return "".join(random.choices(string.ascii_lowercase + string.digits, k=10))
 
 PARA = ("The maintenance log for line 3 records the following events. Pump P-114 was inspected on 12 March and "
@@ -86,15 +118,35 @@ def resident_and_free_ram(model):
                 res = round(m.get("size", 0) / 1024**3, 2)
     except Exception:
         pass
-    free = None
-    try:
-        out = subprocess.run(["powershell", "-NoProfile", "-Command",
-              "[math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1MB,2)"],
-              capture_output=True, text=True, timeout=20).stdout.strip()
-        free = float(out) if out else None
-    except Exception:
-        pass
+    free = free_ram_gb()
     return res, free
+
+def check_machine_state(force: bool):
+    problems = []
+    try:
+        loaded = get_json("/api/ps").get("models", [])
+        if loaded:
+            names = [m.get("name") or m.get("model") or "?" for m in loaded]
+            problems.append(f"Ollama has loaded models: {names} (run will stop them unless --force)")
+    except Exception as e:
+        problems.append(f"Could not query Ollama /api/ps: {e}")
+    free = free_ram_gb()
+    if free is not None and free < MIN_FREE_GB:
+        problems.append(f"Free RAM {free} GB < {MIN_FREE_GB} GB minimum for a clean run")
+    if problems:
+        print("Machine state check:")
+        for p in problems:
+            print(f"  ! {p}")
+        if force:
+            print("  --force set: proceeding anyway (typical-desktop run)")
+            return True
+        print("  Aborting. Close apps, stop models, free RAM, then re-run without --force.")
+        return False
+    print(f"Machine state OK: free RAM = {free} GB, no loaded models")
+    return True
+
+def nonce():
+    return "".join(random.choices(string.ascii_lowercase + string.digits, k=10))
 
 TOOLS = [{"name": "calculator", "args": {"expression": "string"}},
          {"name": "document_search", "args": {"query": "string"}},
@@ -176,8 +228,9 @@ def bench(model, a):
     return rec
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--models", nargs="+", required=True)
+    ap = argparse.ArgumentParser(description="AgentSys Phase 0 benchmark v2.1")
+    ap.add_argument("--models", nargs="+", default=["phi4-mini:4b", "gemma3:4b", "qwen3.5:4b", "qwen3.5:2b-unsloth"],
+                    help="Models to benchmark (default: phi4-mini:4b gemma3:4b qwen3.5:4b qwen3.5:2b-unsloth)")
     ap.add_argument("--ctx", type=int, default=4096)
     ap.add_argument("--sizes", type=int, nargs="+", default=[300, 800, 1500])
     ap.add_argument("--reps", type=int, default=2, help="unique prompts per size; rep 1 shows warm-up, later reps steady state")
@@ -185,11 +238,16 @@ def main():
     ap.add_argument("--steps", type=int, default=5)
     ap.add_argument("--think", choices=["off", "on"], default="off")
     ap.add_argument("--skip-tools", action="store_true")
+    ap.add_argument("--force", action="store_true", help="skip machine-state checks (typical-desktop run)")
     ap.add_argument("--host", default=CFG["host"])
     ap.add_argument("--out", default="bench2_results.jsonl")
     a = ap.parse_args()
     CFG["host"] = a.host
-    rows = []
+    if not a.force:
+        if not check_machine_state(force=False):
+            return 1
+    stop_loaded_models()
+    time.sleep(2)
     for m in a.models:
         print(f"\n>>> {m}  ctx={a.ctx}  think={a.think}", flush=True)
         try:

@@ -9,7 +9,7 @@ rem (127.0.0.1:8175) and UI server (127.0.0.1:8176) all live inside the
 rem app process. Closing the AgentSys window exits everything.
 rem ------------------------------------------------------------------
 
-set APP_PY=D:\AgentSys\app\desktop\run.py
+set APP_PY=%~dp0app\desktop\run.py
 
 where pythonw >nul 2>nul
 if errorlevel 1 (
@@ -24,8 +24,8 @@ if not exist "%APP_PY%" (
   exit /b 1
 )
 
-if not exist "D:\AgentSys\app\frontend\dist\index.html" (
-  echo [AgentSys] UI build missing. Run "npm run build" in D:\AgentSys\app\frontend first.
+if not exist "%~dp0app\frontend\dist\index.html" (
+  echo [AgentSys] UI build missing. Run "npm run build" in app\frontend first.
   pause
   exit /b 1
 )

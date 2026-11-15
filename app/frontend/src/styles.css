@@ -275,6 +275,22 @@ body {
   filter: brightness(1.12);
 }
 
+/* ========================== model picker: cloud models ========================== */
+.model-picker select option.cloud-model-option {
+  font-family: var(--sans);
+  font-size: 13.5px;
+  color: var(--accent);
+  font-weight: 600;
+  padding: 5px 8px;
+  background: var(--bg-elevated) radial-gradient(circle, rgba(122,162,247,0.25) 0%, transparent 70%);
+  border: 1px solid rgba(122,162,247,0.18);
+}
+.model-picker select option.cloud-model-badge {
+  font-size: 11px;
+  vertical-align: middle;
+  margin-right: 3px;
+}
+
 /* ------------------------------ modal ------------------------------ */
 
 .modal-overlay {
@@ -329,6 +345,106 @@ body {
   color: var(--text-dim);
   font-size: 12.5px;
   margin: 6px 0 14px;
+}
+
+.modal-list {
+  margin: 0 0 16px;
+  padding-left: 18px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.modal-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.settings-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+}
+
+.settings-row code {
+  color: var(--text);
+  word-break: break-all;
+}
+
+.settings-section {
+  margin-top: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.settings-section h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.approval-audit {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.approval-audit li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+
+.audit-status {
+  text-transform: uppercase;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+
+.audit-status.used {
+  color: #7ee2a8;
+  border-color: #2f6b48;
+}
+
+.audit-status.pending {
+  color: #e8c56b;
+  border-color: #6b5a2f;
+}
+
+.audit-status.expired {
+  color: var(--text-dim);
+}
+
+.audit-model {
+  flex: 1;
+  word-break: break-all;
+}
+
+.audit-time {
+  color: var(--text-dim);
+  white-space: nowrap;
 }
 
 .scope-list {
@@ -896,3 +1012,5 @@ body {
   font-size: 12px;
   color: #f59e0b;
 }
+
+.msg-regenerate{position:static;margin-left:8px;opacity:1}.settings-field{display:flex;flex-direction:column;gap:4px;margin:8px 0}.settings-field input,.settings-field textarea{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 8px;font:inherit}.settings-field textarea{resize:vertical}

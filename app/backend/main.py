@@ -7,38 +7,157 @@ from local Ollama models (and Ollama-hosted cloud models) over SSE.
 from __future__ import annotations
 
 import asyncio
-import httpx
+import contextlib
+import hashlib
+import hmac
 import json
+import logging
 import os
+import secrets
+import threading
 import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, Response, JSONResponse
 from pydantic import BaseModel, Field
 
-from ollama_client import DEFAULT_BASE_URL, OllamaClient, OllamaError, init_openai_adapter, get_openai_adapter
+import httpx
+import plyer
+
+from ollama_client import (DEFAULT_BASE_URL, OllamaClient, OllamaError,
+                           init_openai_adapter, get_openai_adapter,
+                           init_anthropic_adapter, get_anthropic_adapter,
+                           init_gemini_adapter, get_gemini_adapter)
 from ollama_client import CloudAdapterError, OpenAIAdapter
+from model_provider import OllamaProvider
 from store import Store
 
-app = FastAPI(title="AgentSys", version="0.1.0")
+@contextlib.asynccontextmanager
+async def _lifespan(application: FastAPI):
+    """Start the reminders scheduler with the app (ADR-008 reminders)."""
+    scheduler = ReminderScheduler(store)
+    scheduler.start()
+    try:
+        yield
+    finally:
+        scheduler.stop()
+
+
+app = FastAPI(title="AgentSys", version="0.1.1", lifespan=_lifespan)
+
+logger = logging.getLogger("agentsys")
+if not logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter(
+        "%(asctime)s %(levelname)s %(name)s %(message)s"))
+    logger.addHandler(_handler)
+    logger.setLevel(logging.INFO)
+
+PUBLIC_API_PATHS = {"/api/health"}
+_ALLOWED_HOSTNAMES = {"127.0.0.1", "localhost", "testserver"}
+_ALLOWED_ORIGINS = {
+    "http://127.0.0.1:8176", "http://localhost:8176",
+    "http://127.0.0.1:5173", "http://localhost:5173",
+}
+
+
+def _prototype_dir() -> Path:
+    base = os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))
+    p = Path(base) / "AgentSys" / "prototype"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def api_token() -> str:
+    """Local API token: env override, else persisted file, else generated."""
+    token = os.environ.get("AGENTSYS_API_TOKEN")
+    if token:
+        return token
+    path = _prototype_dir() / "api_token.txt"
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        token = ""
+    if not token:
+        token = secrets.token_urlsafe(32)
+        path.write_text(token, encoding="utf-8")
+    os.environ["AGENTSYS_API_TOKEN"] = token
+    return token
+
+
+def _request_id(request) -> str:
+    return request.headers.get("X-Request-ID") or uuid.uuid4().hex
+
+
+@app.middleware("http")
+async def _api_guard(request, call_next):
+    """Authenticate loopback API calls and attach correlation IDs."""
+    if request.method == "OPTIONS" or not request.url.path.startswith("/api/"):
+        return await call_next(request)
+
+    rid = _request_id(request)
+    host = request.headers.get("host", "")
+    hostname = host.split(":", 1)[0].lower()
+    if hostname not in _ALLOWED_HOSTNAMES:
+        logger.warning("Rejected request: bad Host %r rid=%s", host, rid)
+        return JSONResponse(status_code=401, content={"detail": "Invalid host."},
+                            headers={"X-Request-ID": rid})
+
+    origin = request.headers.get("origin")
+    if origin and origin not in _ALLOWED_ORIGINS:
+        logger.warning("Rejected request: bad Origin %r rid=%s", origin, rid)
+        return JSONResponse(status_code=403, content={"detail": "Invalid origin."},
+                            headers={"X-Request-ID": rid})
+
+    if request.url.path not in PUBLIC_API_PATHS:
+        provided = (request.headers.get("X-AgentSys-Token")
+                    or request.query_params.get("token") or "")
+        expected = api_token()
+        if (not provided
+                or not hmac.compare_digest(provided.encode("utf-8"),
+                                           expected.encode("utf-8"))):
+            logger.warning("Unauthorized API request %s rid=%s",
+                           request.url.path, rid)
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized."},
+                                headers={"X-Request-ID": rid})
+
+    started = time.perf_counter()
+    response = await call_next(request)
+    duration_ms = (time.perf_counter() - started) * 1000.0
+    response.headers["X-Request-ID"] = rid
+    logger.info("%s %s -> %s (%.1f ms) rid=%s",
+                request.method, request.url.path, response.status_code,
+                duration_ms, rid)
+    return response
+
+
+# CORS is added after the guard so error responses also carry CORS headers.
 app.add_middleware(
     CORSMiddleware,
-    # The UI is served independently (static server on 8176; Vite dev on 5173),
-    # so browser origins must be allow-listed for the API on 8175.
-    allow_origins=[
-        "http://127.0.0.1:8176", "http://localhost:8176",
-        "http://127.0.0.1:5173", "http://localhost:5173",
-    ],
+    allow_origins=sorted(_ALLOWED_ORIGINS),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 client = OllamaClient(DEFAULT_BASE_URL)
+local_provider = OllamaProvider(client)
 store = Store()
 openai_adapter = init_openai_adapter()
+anthropic_adapter = init_anthropic_adapter()
+gemini_adapter = init_gemini_adapter()
+logger.info("AgentSys API starting (schema v%s, token configured=%s)",
+            store.schema_version, bool(os.environ.get("AGENTSYS_API_TOKEN")))
+
+
+def _chat_options() -> dict[str, Any]:
+    keep_alive = store.get_setting("ollama_keep_alive", "30m") or "30m"
+    prefix = store.get_setting("ollama_prompt_prefix", "") or ""
+    return {"keep_alive": keep_alive, "prompt_prefix": prefix}
 
 
 class ConversationIn(BaseModel):
@@ -62,6 +181,18 @@ async def health() -> dict[str, Any]:
     version = await client.version()
     return {"ok": True, "ollama": version is not None, "ollama_version": version,
             "base_url": client.base_url}
+
+
+@app.post("/api/shutdown")
+async def shutdown() -> dict[str, Any]:
+    """Checkpoint WAL and exit. Called by the desktop shell on window close."""
+    def _exit() -> None:
+        time.sleep(0.3)
+        store.close()
+        os._exit(0)
+
+    threading.Thread(target=_exit, name="agentsys-shutdown", daemon=True).start()
+    return {"ok": True, "message": "AgentSys backend shutting down."}
 
 
 # -- resource guard diagnostics (T-09, Architecture v1.3.2) --------------------
@@ -151,6 +282,40 @@ async def models() -> dict[str, Any]:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+# -- settings / feature switches ---------------------------------------------
+
+class SettingIn(BaseModel):
+    key: str = Field(min_length=1, max_length=100)
+    value: str = Field(max_length=4000)
+
+
+class SwitchIn(BaseModel):
+    key: str = Field(min_length=1, max_length=100)
+    enabled: bool
+
+
+@app.get("/api/settings")
+async def get_settings() -> dict[str, Any]:
+    return {"settings": store.list_settings()}
+
+
+@app.put("/api/settings")
+async def put_setting(body: SettingIn) -> dict[str, Any]:
+    store.set_setting(body.key, body.value)
+    return {"ok": True, "key": body.key, "value": body.value}
+
+
+@app.get("/api/switches")
+async def get_switches() -> dict[str, Any]:
+    return {"switches": store.list_switches()}
+
+
+@app.post("/api/switches")
+async def post_switch(body: SwitchIn) -> dict[str, Any]:
+    store.set_switch(body.key, body.enabled)
+    return {"ok": True, "key": body.key, "enabled": body.enabled}
+
+
 # -- conversations ------------------------------------------------------------
 
 @app.post("/api/conversations")
@@ -178,6 +343,30 @@ async def delete_conversation(conversation_id: str) -> dict[str, Any]:
     return {"ok": True}
 
 
+class RenameConversationIn(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+
+
+@app.patch("/api/conversations/{conversation_id}")
+async def rename_conversation(conversation_id: str, body: RenameConversationIn) -> dict[str, Any]:
+    conv = store.rename_conversation(conversation_id, body.title.strip())
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    return conv
+
+
+@app.post("/api/conversations/{conversation_id}/truncate-from")
+async def truncate_conversation(conversation_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    if store.get_conversation(conversation_id) is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    message_id = str(body.get("message_id") or "")
+    if not message_id:
+        raise HTTPException(status_code=400, detail="message_id required.")
+    if not store.truncate_messages_from(conversation_id, message_id):
+        raise HTTPException(status_code=404, detail="Message not found.")
+    return {"ok": True}
+
+
 # -- chat (SSE) ---------------------------------------------------------------
 
 def _history(conversation_id: str) -> list[dict[str, str]]:
@@ -195,22 +384,27 @@ async def chat(body: ChatIn) -> StreamingResponse:
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found.")
 
-    store.add_message(body.conversation_id, "user", body.content)
+    user_msg = store.add_message(body.conversation_id, "user", body.content)
     messages = _history(body.conversation_id)
     started = time.monotonic()
     parts: list[str] = []
 
     async def stream() -> AsyncIterator[str]:
-        nonlocal parts
         assistant_id = None
-        yield sse({"type": "start"})
+        first_token_s: float | None = None
+        final: dict[str, Any] = {}
+        yield sse({"type": "start", "user_message_id": user_msg["id"]})
         try:
-            async for chunk in client.stream_chat(model=body.model, messages=messages):
+            async for chunk in local_provider.stream_chat(
+                model=body.model, messages=messages, options=_chat_options()
+            ):
                 if chunk.get("done"):
                     final = chunk
                     break
                 delta = (chunk.get("message") or {}).get("content") or ""
                 if delta:
+                    if first_token_s is None:
+                        first_token_s = round(time.monotonic() - started, 3)
                     parts.append(delta)
                     yield sse({"type": "delta", "content": delta})
             else:
@@ -220,8 +414,10 @@ async def chat(body: ChatIn) -> StreamingResponse:
             eval_count = final.get("eval_count") or 0
             eval_duration = final.get("eval_duration") or 0
             stats: dict[str, Any] = {
-                "elapsed_s": round(time.monotonic() - started, 2),
+                "elapsed_s": round(time.monotonic() - started, 3),
             }
+            if first_token_s is not None:
+                stats["first_token_s"] = first_token_s
             if eval_count and eval_duration:
                 stats["output_tokens"] = eval_count
                 stats["tokens_per_s"] = round(eval_count / (eval_duration / 1e9), 2)
@@ -233,19 +429,22 @@ async def chat(body: ChatIn) -> StreamingResponse:
             assistant_id = saved["id"]
             yield sse({"type": "done", "message_id": assistant_id, "stats": stats})
         except asyncio.CancelledError:
-            # Client disconnected (Stop button) — persist the partial answer.
             content = "".join(parts)
+            stats = {"elapsed_s": round(time.monotonic() - started, 3), "stopped": True}
+            if first_token_s is not None:
+                stats["first_token_s"] = first_token_s
             if content:
                 saved = store.add_message(body.conversation_id, "assistant", content,
-                                          model=body.model,
-                                          stats={"elapsed_s": round(time.monotonic() - started, 2),
-                                                 "stopped": True})
+                                          model=body.model, stats=stats)
                 assistant_id = saved["id"]
             raise
         except OllamaError as exc:
             if "".join(parts):
+                stats = {"elapsed_s": round(time.monotonic() - started, 3), "stopped": True}
+                if first_token_s is not None:
+                    stats["first_token_s"] = first_token_s
                 store.add_message(body.conversation_id, "assistant", "".join(parts),
-                                  model=body.model, stats={"stopped": True})
+                                  model=body.model, stats=stats)
             yield sse({"type": "error", "detail": str(exc)})
         except Exception as exc:  # noqa: BLE001 — surfaced to the UI as a generic failure
             yield sse({"type": "error", "detail": f"Unexpected backend error: {exc}"})
@@ -255,7 +454,114 @@ async def chat(body: ChatIn) -> StreamingResponse:
                                       "X-Accel-Buffering": "no"})
 
 
-# -- frontend production build -------------------------------------------------
+# -- reminders ---------------------------------------------------------------
+
+
+class ReminderScheduler:
+    """Background task: check every 30s for due reminders, show Windows notifications."""
+
+    def __init__(self, store: Store) -> None:
+        self.store = store
+        self._running = False
+        self._thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
+
+    def start(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._running = False
+        self._stop_event.set()
+        if self._thread:
+            self._thread.join(timeout=5)
+
+    def _run(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                now = time.time()
+                for r in self.store.list_reminders():
+                    if r["active"] and r["due_at"] <= now and r["notified_at"] is None:
+                        self._notify(r)
+                        self.store.mark_reminder_notified(r["id"], now)
+            except Exception:
+                pass
+            # Interruptible wait: stop() returns immediately instead of
+            # blocking for the remainder of a 30 s sleep.
+            self._stop_event.wait(30)
+
+    def _notify(self, reminder: dict[str, Any]) -> None:
+        try:
+            plyer.notification.notify(
+                title=reminder["title"],
+                message="Your AgentSys reminder is due now.",
+                app_name="AgentSys",
+            )
+        except Exception:
+            pass
+
+
+def _ics_content(reminders: list[dict[str, Any]]) -> str:
+    """Minimal .ics export for active reminders."""
+    lines: list[str] = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//AgentSys//Reminders//EN",
+        "CALSCALE:GREGORIAN",
+    ]
+    for r in reminders:
+        if not r["active"]:
+            continue
+        dt = datetime.fromtimestamp(r["due_at"], tz=timezone.utc)
+        lines.append("BEGIN:VEVENT")
+        lines.append(f"SUMMARY:{r['title']}")
+        lines.append(f"DTSTART:{dt.strftime('%Y%m%dT%H%M%SZ')}")
+        lines.append(f"DTEND:{dt.strftime('%Y%m%dT%H%M%SZ')}")
+        lines.append(f"UID:{r['id']}@agentsys.local")
+        lines.append("END:VEVENT")
+    lines.append("END:VCALENDAR")
+    return "\r\n".join(lines)
+
+
+class ReminderIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    due_at: float  # unix epoch seconds
+
+
+@app.get("/api/reminders")
+async def list_reminders() -> dict[str, Any]:
+    return {"reminders": store.list_reminders()}
+
+
+@app.post("/api/reminders")
+async def create_reminder(body: ReminderIn) -> dict[str, Any]:
+    title = body.title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="title required")
+    return {"ok": True, "reminder": store.create_reminder(title, body.due_at)}
+
+
+@app.delete("/api/reminders/{rid}")
+async def delete_reminder(rid: str) -> dict[str, Any]:
+    return {"ok": store.delete_reminder(rid)}
+
+
+@app.post("/api/reminders/{rid}/toggle")
+async def toggle_reminder(rid: str) -> dict[str, Any]:
+    return {"ok": store.toggle_reminder(rid)}
+
+
+@app.get("/api/reminders/ics")
+async def reminders_ics() -> Response:
+    content = _ics_content(store.list_reminders())
+    return Response(content=content, media_type="text/calendar")
+
+
+# -- resource guard diagnostics (T-09) ---------------------------------------
 # The UI is served independently (AgentSysStart.bat runs a static file server on
 # port 8176 against app/frontend/dist), so this backend exposes the API only.
 
@@ -267,12 +573,14 @@ async def chat(body: ChatIn) -> StreamingResponse:
 # prompted JSON tool protocol — the same approach as the Phase 0 benchmark,
 # which measured 100% JSON validity and tool selection for phi4-mini.
 
-from tools import (TOOLS, allowed_roots, execute, ollama_tool_specs,
+from tools import (TOOLS, ToolError, allowed_roots, execute, ollama_tool_specs,
                    requires_approval, add_root, remove_root)
 from web_tools import WEB_TOOLS as WEB_TOOLS_SPEC, web_configured, execute as web_execute
 
 MAX_AGENT_STEPS = 6          # bounded: max tool calls per run
 TOOL_RESULT_PREVIEW = 300    # chars shown in the UI chip tooltip
+CLOUD_APPROVAL_TTL = 300.0   # seconds a pending cloud approval stays valid
+CLOUD_TOOL_ADAPTERS = {"openai_chat": "openai", "gemini_chat": "gemini"}
 
 # Web switch: default OFF per privacy. When ON, web_search + fetch_page are
 # offered to the model (requires TAVILY_API_KEY in .env / environment).
@@ -337,6 +645,18 @@ def _build_tool_system_prompt() -> str:
         fn = spec["function"]
         lines.append(f'- {fn["name"]}: {fn["description"]} '
                      f'Arguments JSON schema: {json.dumps(fn["parameters"])}')
+    for tool_name, adapter_label in (("openai_chat", "OpenAI"),
+                                     ("gemini_chat", "Gemini")):
+        configured = (openai_adapter if adapter_label == "OpenAI"
+                      else gemini_adapter) is not None
+        if not configured:
+            continue
+        lines.append(
+            f'- {tool_name}: Send one prompt to the configured {adapter_label} '
+            'model. Arguments JSON schema: {"type":"object","properties":{'
+            '"prompt":{"type":"string"},"model":{"type":"string"}},'
+            '"required":["prompt"]}. The user must approve each call; it is '
+            'never executed automatically.')
     # Web tools (only when the Web switch is ON).
     if web_enabled:
         for name, spec in WEB_TOOLS_SPEC.items():
@@ -372,6 +692,12 @@ def _build_tool_system_prompt() -> str:
         "folders), explain that limitation to the user in plain language.",
     ]
     return "\n".join(lines)
+
+
+def _payload_hash(model: str, messages: list[dict[str, str]]) -> str:
+    raw = json.dumps({"model": model, "messages": messages},
+                     sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def _extract_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
@@ -411,7 +737,7 @@ def _extract_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
     except ValueError:
         return None
     if isinstance(obj, dict) and (obj.get("tool") in TOOLS
-                                  or obj.get("tool") == "openai_chat"):
+                                  or obj.get("tool") in CLOUD_TOOL_ADAPTERS):
         args = obj.get("arguments")
         return str(obj["tool"]), args if isinstance(args, dict) else {}
     if web_enabled and isinstance(obj, dict) and obj.get("tool") in WEB_TOOLS_SPEC:
@@ -425,6 +751,15 @@ async def tools_info() -> dict[str, Any]:
     """Transparency endpoint: which tools exist and which folders are readable."""
     tool_list = [{"name": name, "description": spec["description"]}
                  for name, spec in TOOLS.items()]
+    for tool_name, adapter_label, adapter in (
+            ("openai_chat", "OpenAI", openai_adapter),
+            ("gemini_chat", "Gemini", gemini_adapter)):
+        if adapter is not None:
+            tool_list.append({
+                "name": tool_name,
+                "description": f"Send one prompt to the configured {adapter_label} "
+                               "model (requires per-request approval).",
+            })
     if web_enabled:
         tool_list += [{"name": name, "description": spec["description"]}
                       for name, spec in WEB_TOOLS_SPEC.items()]
@@ -493,13 +828,151 @@ async def set_web(body: WebIn) -> dict[str, Any]:
 
 @app.get("/api/cloud")
 async def cloud_status() -> dict[str, Any]:
-    """Whether an OpenAI adapter key is stored (Credential Manager).
+    """Which cloud adapters are configured (keys in Credential Manager).
 
-    The adapter itself makes no network calls; this only reports whether the
-    cloud path is configured. Cloud stays OFF until the user approves a request
-    (ADR-009); the approval chip is Phase 1 work.
+    The adapter itself makes no network calls; this only reports configuration.
+    Cloud stays OFF until the user approves a request (ADR-009).
     """
-    return {"configured": openai_adapter is not None, "adapter": "openai"}
+    return {
+        "configured": (openai_adapter is not None or anthropic_adapter is not None
+                       or gemini_adapter is not None),
+        "adapters": [
+            {"name": "openai", "configured": openai_adapter is not None},
+            {"name": "anthropic", "configured": anthropic_adapter is not None},
+            {"name": "gemini", "configured": gemini_adapter is not None},
+        ],
+        "adapter": ("openai" if openai_adapter is not None
+                    else "anthropic" if anthropic_adapter is not None
+                    else "gemini" if gemini_adapter is not None else "none"),
+    }
+
+
+@app.get("/api/cloud/models")
+async def cloud_models(adapter: str = "openai") -> dict[str, Any]:
+    """Configured cloud models for one adapter (ADR-009)."""
+    if adapter == "anthropic":
+        if anthropic_adapter is None:
+            return {"configured": False, "adapter": "anthropic", "models": []}
+        raw = store.get_setting("anthropic_models", "claude-3-5-haiku-latest")
+    elif adapter == "gemini":
+        if gemini_adapter is None:
+            return {"configured": False, "adapter": "gemini", "models": []}
+        raw = store.get_setting("gemini_models",
+                                "gemini-3-flash-preview,gemini-3.8-flash,gemini-2.5-flash-lite")
+    else:
+        if openai_adapter is None:
+            return {"configured": False, "adapter": "openai", "models": []}
+        raw = store.get_setting("openai_models", "gpt-4o-mini")
+    models = [m.strip() for m in raw.split(",") if m.strip()]
+    return {"configured": True, "adapter": adapter, "models": models}
+
+
+class CloudChatIn(BaseModel):
+    """Payload for the approval-chip flow: the exact messages to send, once."""
+    conversation_id: str | None = None
+    model: str
+    adapter: str = "openai"
+    messages: list[dict[str, str]] = Field(min_length=1)
+
+
+@app.post("/api/cloud/chat")
+async def cloud_chat(body: CloudChatIn) -> dict[str, Any]:
+    """One-shot cloud chat (one request only). Used by the approval chip.
+
+    Conditions (ADR-009 amendment):
+    - Cloud stays disabled by default; no traffic without explicit user approval.
+    - Approve -> exactly ONE request to the selected adapter.
+    - Deny  -> zero traffic; the request is cancelled and nothing is sent.
+    - Adapter keys are read from Windows Credential Manager; never logged or
+      exposed in the UI.
+    """
+    adapter = (get_anthropic_adapter() if body.adapter == "anthropic"
+               else get_gemini_adapter() if body.adapter == "gemini"
+               else get_openai_adapter())
+    if adapter is None:
+        return {"ok": False, "error": f"Cloud is not configured: no {body.adapter} API key in Credential Manager."}
+    try:
+        content = await adapter.chat(model=body.model, messages=body.messages)
+    except CloudAdapterError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    message_id = None
+    if body.conversation_id and store.get_conversation(body.conversation_id):
+        cid = body.conversation_id
+        existing = store.get_messages(cid)
+        last_user = next(
+            (m["content"] for m in reversed(body.messages) if m["role"] == "user"),
+            "",
+        )
+        if last_user and (not existing or existing[-1]["content"] != last_user):
+            store.add_message(cid, "user", last_user)
+        saved = store.add_message(cid, "assistant", content,
+                                  model=body.model, stats={"cloud": True,
+                                                           "adapter": body.adapter})
+        message_id = saved["id"]
+    return {"ok": True, "response": content, "model": body.model,
+            "adapter": body.adapter, "message_id": message_id}
+
+
+@app.get("/api/cloud/approvals")
+async def cloud_approvals(limit: int = 20) -> dict[str, Any]:
+    """Recent cloud-approval audit rows: who/what/when, never the prompt.
+
+    Status is derived: pending, used (sent), or expired (never sent). Denials
+    are client-side and send nothing, so they are not recorded here.
+    """
+    return {"approvals": store.list_cloud_approvals(limit)}
+
+
+class ApprovedCloudIn(BaseModel):
+    approval_id: str
+    conversation_id: str
+
+
+@app.post("/api/cloud/approved")
+async def approved_cloud(body: ApprovedCloudIn) -> dict[str, Any]:
+    """Consume a tool-loop cloud approval exactly once (ADR-009)."""
+    approval = store.get_cloud_approval(body.approval_id)
+    if approval is None:
+        raise HTTPException(status_code=404, detail="Approval not found.")
+    if approval["conversation_id"] != body.conversation_id:
+        logger.warning("Cloud approval conversation mismatch id=%s", body.approval_id)
+        raise HTTPException(status_code=400, detail="Approval conversation mismatch.")
+    if approval["used_at"] is not None:
+        logger.warning("Cloud approval replay rejected id=%s", body.approval_id)
+        return {"ok": False, "error": "Approval already used."}
+    if approval["expires_at"] <= time.time():
+        logger.warning("Cloud approval expired id=%s", body.approval_id)
+        return {"ok": False, "error": "Approval expired."}
+
+    expected = _payload_hash(approval["model"], approval["messages"])
+    if not hmac.compare_digest(expected, approval["payload_hash"]):
+        logger.warning("Cloud approval payload mismatch id=%s", body.approval_id)
+        return {"ok": False, "error": "Payload mismatch."}
+
+    # Claim before sending so a double-approve cannot send twice.
+    if not store.claim_cloud_approval(body.approval_id):
+        logger.warning("Cloud approval claim failed id=%s", body.approval_id)
+        return {"ok": False, "error": "Approval already used."}
+
+    adapter_name = approval.get("adapter") or "openai"
+    adapter = (get_gemini_adapter() if adapter_name == "gemini"
+               else get_openai_adapter())
+    if adapter is None:
+        logger.warning("Cloud approval claimed but adapter missing id=%s adapter=%s",
+                       body.approval_id, adapter_name)
+        return {"ok": False, "error": "Cloud is not configured."}
+    try:
+        content = await adapter.chat(model=approval["model"],
+                                     messages=approval["messages"])
+    except CloudAdapterError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    saved = store.add_message(body.conversation_id, "assistant", content,
+                              model=approval["model"],
+                              stats={"cloud": True, "adapter": adapter_name})
+    return {"ok": True, "response": content, "model": approval["model"],
+            "adapter": adapter_name, "message_id": saved["id"]}
 
 
 @app.post("/api/agent")
@@ -515,6 +988,7 @@ async def agent(body: AgentIn) -> StreamingResponse:
         raise HTTPException(status_code=404, detail="Conversation not found.")
 
     store.add_message(body.conversation_id, "user", body.content)
+    user_msg = store.get_messages(body.conversation_id)[-1]
     base_messages = _history(body.conversation_id)
     started = time.monotonic()
     tools_enabled = _wants_tools(body.content)
@@ -523,7 +997,9 @@ async def agent(body: AgentIn) -> StreamingResponse:
     async def stream() -> AsyncIterator[str]:
         parts: list[str] = []   # final answer text only (tool-call JSON excluded)
         steps: list[dict[str, Any]] = []
-        yield sse({"type": "start"})
+        first_token_s: float | None = None
+        final: dict[str, Any] = {}
+        yield sse({"type": "start", "user_message_id": user_msg["id"]})
         try:
             messages: list[dict[str, Any]] = (
                 ([{"role": "system", "content": system_prompt}] if system_prompt else [])
@@ -532,13 +1008,17 @@ async def agent(body: AgentIn) -> StreamingResponse:
             for iteration in range(MAX_AGENT_STEPS + 1):
                 iter_parts: list[str] = []
                 streamed = 0  # chars of this turn already sent as deltas
-                async for chunk in client.stream_chat(model=body.model,
-                                                      messages=messages):
+                first_token_s: float | None = None
+                async for chunk in local_provider.stream_chat(model=body.model,
+                                                      messages=messages,
+                                                      options=_chat_options()):
                     delta = (chunk.get("message") or {}).get("content") or ""
                     if not delta:
                         if chunk.get("done"):
                             final = chunk
                         continue
+                    if first_token_s is None:
+                        first_token_s = round(time.monotonic() - started, 3)
                     iter_parts.append(delta)
                     joined = "".join(iter_parts)
                     lead = joined.lstrip()
@@ -566,18 +1046,50 @@ async def agent(body: AgentIn) -> StreamingResponse:
 
                 name, args = call
                 t0 = time.monotonic()
-                if name == "openai_chat":
-                    # ADR-009 Phase 1 path: cloud calls are never auto-executed.
-                    # No approval chip exists yet, so nothing is sent — the step
-                    # records the pending-approval state with a payload preview.
-                    if openai_adapter is None:
-                        result, ok = ("OpenAI adapter not configured: no API key in "
-                                      "Windows Credential Manager. Store it with "
-                                      "cmdkey /generic:AgentSys-OpenAI."), False
+                if name in CLOUD_TOOL_ADAPTERS:
+                    # ADR-009: cloud calls are never auto-executed. The run pauses
+                    # with an exact-payload approval; the UI calls
+                    # /api/cloud/approved once, and only then is one request sent.
+                    adapter_name = CLOUD_TOOL_ADAPTERS[name]
+                    adapter = (get_openai_adapter() if adapter_name == "openai"
+                               else get_gemini_adapter())
+                    if adapter is None:
+                        result, ok = (f"{adapter_name.title()} adapter not configured: "
+                                      "no API key in Windows Credential Manager. Store it "
+                                      f"with cmdkey /generic:AgentSys-{adapter_name.title()}."), False
                     else:
-                        result, ok = (f"Cloud call 'openai_chat' requires one-time user "
-                                      f"approval. Preview: model={model}, "
-                                      f"{len(messages)} message(s). Not sent."), False
+                        recent = store.count_recent_cloud_approvals(
+                            body.conversation_id, time.time() - 600)
+                        if recent >= 5:
+                            logger.warning(
+                                "Cloud approval rate limit hit conversation=%s",
+                                body.conversation_id)
+                            yield sse({"type": "error",
+                                       "detail": "Cloud approval rate limit "
+                                                 "reached (5 per 10 minutes)."})
+                            return
+                        prompt = str(args.get("prompt") or body.content).strip()
+                        default_model = ("gpt-4o-mini" if adapter_name == "openai"
+                                         else "gemini-2.0-flash")
+                        model_name = str(
+                            args.get("model")
+                            or store.get_setting(f"{adapter_name}_model",
+                                                 default_model))
+                        messages_to_send = [{"role": "user", "content": prompt}]
+                        approval = store.create_cloud_approval(
+                            body.conversation_id, model_name, messages_to_send,
+                            _payload_hash(model_name, messages_to_send),
+                            time.time() + CLOUD_APPROVAL_TTL,
+                            adapter=adapter_name)
+                        logger.info("Cloud approval created id=%s model=%s adapter=%s",
+                                    approval["id"], model_name, adapter_name)
+                        yield sse({"type": "approval_required",
+                                   "approval_id": approval["id"],
+                                   "model": model_name,
+                                   "adapter": adapter_name,
+                                   "prompt": prompt,
+                                   "expires_at": approval["expires_at"]})
+                        return
                 elif name not in TOOLS and name not in WEB_TOOLS_SPEC:
                     # ADR-004: deny unknown tools without executing.
                     result, ok = f"Unknown tool '{name}'.", False
@@ -611,7 +1123,9 @@ async def agent(body: AgentIn) -> StreamingResponse:
             content = "".join(parts)
             eval_count = final.get("eval_count") or 0
             eval_duration = final.get("eval_duration") or 0
-            stats: dict[str, Any] = {"elapsed_s": round(time.monotonic() - started, 2)}
+            stats: dict[str, Any] = {"elapsed_s": round(time.monotonic() - started, 3)}
+            if 'first_token_s' in locals() and first_token_s is not None:
+                stats["first_token_s"] = first_token_s
             if eval_count and eval_duration:
                 stats["output_tokens"] = eval_count
                 stats["tokens_per_s"] = round(eval_count / (eval_duration / 1e9), 2)
@@ -626,16 +1140,23 @@ async def agent(body: AgentIn) -> StreamingResponse:
         except asyncio.CancelledError:
             content = "".join(parts)
             if content or steps:
-                stats = {"elapsed_s": round(time.monotonic() - started, 2), "stopped": True}
+                stats = {"elapsed_s": round(time.monotonic() - started, 3), "stopped": True}
+                if first_token_s is not None:
+                    stats["first_token_s"] = first_token_s
                 if steps:
                     stats["steps"] = steps
                 store.add_message(body.conversation_id, "assistant", content,
                                   model=body.model, stats=stats)
             raise
         except OllamaError as exc:
+            stats_err: dict[str, Any] = {"elapsed_s": round(time.monotonic() - started, 3), "stopped": True}
+            if first_token_s is not None:
+                stats_err["first_token_s"] = first_token_s
+            if steps:
+                stats_err["steps"] = steps
             if "".join(parts):
                 store.add_message(body.conversation_id, "assistant", "".join(parts),
-                                  model=body.model, stats={"stopped": True})
+                                  model=body.model, stats=stats_err)
             yield sse({"type": "error", "detail": str(exc)})
         except Exception as exc:  # noqa: BLE001 — surfaced as a generic failure
             yield sse({"type": "error", "detail": f"Unexpected backend error: {exc}"})
@@ -645,9 +1166,9 @@ async def agent(body: AgentIn) -> StreamingResponse:
                                       "X-Accel-Buffering": "no"})
 
 
-def main() -> None:  # pragma: no cover — convenience launcher
-    import os
+def main() -> None:  # pragma: no cover - convenience launcher
     import uvicorn
+
     uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("PORT", "8175")))
 
 

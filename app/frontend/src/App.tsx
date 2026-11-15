@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "./api";
+import { api, API_BASE, getToken } from "./api";
 import type { ConversationSummary, Message, ModelInfo, ToolStep } from "./types";
 import { Sidebar } from "./components/Sidebar";
 import { Composer } from "./components/Composer";
@@ -20,6 +20,9 @@ export default function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [models, setModels] = useState<ModelInfo[]>([]);
+  const [openaiModels, setOpenaiModels] = useState<string[]>([]);
+  const [anthropicModels, setAnthropicModels] = useState<string[]>([]);
+  const [geminiModels, setGeminiModels] = useState<string[]>([]);
   const [model, setModel] = useState<string>("");
   const [ollamaVersion, setOllamaVersion] = useState<string | null>(null);
   const [streaming, setStreaming] = useState(false);
@@ -71,6 +74,31 @@ export default function App() {
         setWebConfigured(r.configured);
       })
       .catch(() => undefined);
+
+    api
+      .getSettings()
+      .then((r) => {
+        const done = r.settings.some((s) => s.key === "first_run_completed" && s.value);
+        const ka = r.settings.find((s) => s.key === "ollama_keep_alive")?.value;
+        const pp = r.settings.find((s) => s.key === "ollama_prompt_prefix")?.value;
+        if (ka) setKeepAlive(ka);
+        if (typeof pp === "string") setPromptPrefix(pp);
+        if (!done) setFirstRunOpen(true);
+      })
+      .catch(() => undefined);
+
+    api
+      .cloudModels("openai")
+      .then((r) => { if (r.configured) setOpenaiModels(r.models); })
+      .catch(() => undefined);
+    api
+      .cloudModels("anthropic")
+      .then((r) => { if (r.configured) setAnthropicModels(r.models); })
+      .catch(() => undefined);
+    api
+      .cloudModels("gemini")
+      .then((r) => { if (r.configured) setGeminiModels(r.models); })
+      .catch(() => undefined);
   }, [refreshConversations]);
 
   const openConversation = useCallback((id: string) => {
@@ -97,6 +125,137 @@ export default function App() {
     },
     [activeId, newChat, refreshConversations],
   );
+
+  const renameConversation = useCallback(
+    (id: string, title: string) => {
+      api.renameConversation(id, title).then(refreshConversations).catch((e) => setError(String(e.message ?? e)));
+    },
+    [refreshConversations],
+  );
+
+  // -- cloud approval chip ---------------------------------------------------
+
+  const [approvalOpen, setApprovalOpen] = useState(false);
+  const [approvalExpiresAt, setApprovalExpiresAt] = useState<number | null>(null);
+  const [nowTick, setNowTick] = useState(Date.now());
+  const [approvalPayload, setApprovalPayload] = useState<{
+    model: string;
+    messageCount: number;
+    content: string;
+    kind: "ollama-cloud" | "openai" | "agent-cloud";
+    approvalId?: string;
+    adapter?: string;
+  } | null>(null);
+
+  // -- reminders -----------------------------------------------------------
+
+  const [reminders, setReminders] = useState<Array<{
+    id: string;
+    title: string;
+    due_at: number;
+    active: number;
+    created_at: number;
+    notified_at: number | null;
+  }>>([]);
+  const [reminderInput, setReminderInput] = useState({ title: "", due_at: "" });
+  const [reminderError, setReminderError] = useState<string | null>(null);
+  const [remindersOpen, setRemindersOpen] = useState(false);
+
+  /** Build exact payload preview (model, message count) for the approval chip. */
+  const openApproval = useCallback(
+    (model: string, content: string, kind: "ollama-cloud" | "openai" | "agent-cloud",
+     approvalId?: string, adapter?: string) => {
+      setApprovalPayload({ model, messageCount: 1, content, kind, approvalId, adapter });
+      setApprovalOpen(true);
+    },
+    [],
+  );
+
+  const dismissApproval = useCallback(() => {
+    setApprovalOpen(false);
+    setApprovalPayload(null);
+    setApprovalExpiresAt(null);
+  }, []);
+
+  useEffect(() => {
+    if (!approvalOpen || approvalExpiresAt === null) return;
+    const iv = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(iv);
+  }, [approvalOpen, approvalExpiresAt]);
+
+  // -- reminders API ---------------------------------------------------------
+
+  const loadReminders = useCallback(() => {
+    api
+      .listReminders()
+      .then((r) => setReminders(r.reminders ?? []))
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    loadReminders();
+    const iv = setInterval(loadReminders, 30000);
+    return () => clearInterval(iv);
+  }, [loadReminders]);
+
+  const saveReminder = useCallback(async () => {
+    const due = reminderInput.due_at ? Date.parse(reminderInput.due_at) : NaN;
+    if (!reminderInput.title.trim() || Number.isNaN(due)) {
+      setReminderError("Title and a valid due date/time are required.");
+      return;
+    }
+    setReminderError(null);
+    try {
+      const res = await api.createReminder({
+        title: reminderInput.title.trim(),
+        due_at: due / 1000, // Date.parse ms -> unix seconds for the backend
+      });
+      if (res.ok && res.reminder) {
+        setReminders((prev) => [...prev, res.reminder!]);
+        setReminderInput({ title: "", due_at: "" });
+      } else {
+        setReminderError(res.error ?? "Failed to create reminder.");
+      }
+    } catch (e) {
+      setReminderError(String((e as Error)?.message ?? e));
+    }
+  }, [reminderInput]);
+
+  const deleteReminder = useCallback(
+    (id: string) => {
+      api.deleteReminder(id).then(loadReminders).catch(() => undefined);
+    },
+    [loadReminders],
+  );
+
+  const toggleReminder = useCallback(
+    (id: string) => {
+      api.toggleReminder(id).then(loadReminders).catch(() => undefined);
+    },
+    [loadReminders],
+  );
+
+  const downloadIcs = useCallback(() => {
+    const token = getToken();
+    fetch(`${API_BASE}/api/reminders/ics`, {
+      headers: token ? { "X-AgentSys-Token": token } : {},
+    })
+      .then((r) => {
+        if (!r.ok) throw new Error(`ICS download failed (${r.status})`);
+        return r.blob();
+      })
+      .then((blob) => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "agentsys-reminders.ics";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      })
+      .catch((e) => setError(String((e as Error)?.message ?? e)));
+  }, []);
 
   /** Export one conversation as a Markdown download (raw content + stamps). */
   const exportConversation = useCallback((id: string) => {
@@ -142,9 +301,8 @@ export default function App() {
     if (el && pinnedRef.current) el.scrollTop = el.scrollHeight;
   }, [messages, streaming]);
 
-  const send = useCallback(
-    (content: string) => {
-      if (!model || streaming) return;
+  const startStreaming = useCallback(
+    (modelName: string, content: string) => {
       setError(null);
       setStreaming(true);
 
@@ -153,114 +311,172 @@ export default function App() {
 
       const ensureConversation = activeId
         ? Promise.resolve(activeId)
-        : api.createConversation(model).then((c) => {
+        : api.createConversation(modelName).then((c) => {
             setActiveId(c.id);
             return c.id;
           });
 
       let conversationId = "";
       stepsRef.current = [];
+      let tempUserId = `local-user-${Date.now()}`;
+      const tempAssistantId = `local-assistant-${Date.now()}`;
 
       const syncSteps = () =>
-        setMessages((prev) => {
-          const next = [...prev];
-          const last = next[next.length - 1];
-          if (last?.role === "assistant") {
-            next[next.length - 1] = { ...last, steps: [...stepsRef.current] };
-          }
-          return next;
-        });
+        setMessages((prev) => prev.map((m) =>
+          m.id === tempAssistantId ? { ...m, steps: [...stepsRef.current] } : m));
 
       ensureConversation
         .then((id) => {
           conversationId = id;
           setMessages((prev) => [
             ...prev,
-            {
-              id: `local-user-${Date.now()}`,
-              conversation_id: id,
-              role: "user",
-              content,
-              created_at: Date.now() / 1000,
-            },
-            {
-              id: "local-assistant-streaming",
-              conversation_id: id,
-              role: "assistant",
-              content: "",
-              model,
-              steps: [],
-              created_at: Date.now() / 1000,
-            },
+            { id: tempUserId, conversation_id: id, role: "user", content, created_at: Date.now() / 1000 },
+            { id: tempAssistantId, conversation_id: id, role: "assistant", content: "", model: modelName, steps: [], created_at: Date.now() / 1000 },
           ]);
           return api.agentStream(
-            { conversation_id: id, model, content },
+            { conversation_id: id, model: modelName, content },
             {
-              onDelta: (delta) =>
-                setMessages((prev) => {
-                  const next = [...prev];
-                  const last = next[next.length - 1];
-                  if (last?.role === "assistant") {
-                    next[next.length - 1] = { ...last, content: last.content + delta };
-                  }
-                  return next;
-                }),
-              onToolStart: (name, args) => {
-                stepsRef.current.push({ name, args, ok: false });
-                syncSteps();
+              onStart: (ev: any) => {
+                if (ev?.user_message_id) {
+                  const real = String(ev.user_message_id);
+                  setMessages((prev) => prev.map((m) => (m.id === tempUserId ? { ...m, id: real } : m)));
+                  tempUserId = real;
+                }
               },
+              onDelta: (delta) =>
+                setMessages((prev) => prev.map((m) =>
+                  m.id === tempAssistantId ? { ...m, content: m.content + delta } : m)),
+              onToolStart: (name, args) => { stepsRef.current.push({ name, args, ok: false }); syncSteps(); },
               onToolEnd: (name, ok, summary, durationMs) => {
                 for (let i = stepsRef.current.length - 1; i >= 0; i--) {
                   const s = stepsRef.current[i];
-                  if (s.name === name && !s.ok) {
-                    stepsRef.current[i] = { ...s, ok, summary, duration_ms: durationMs };
-                    break;
-                  }
+                  if (s.name === name && !s.ok) { stepsRef.current[i] = { ...s, ok, summary, duration_ms: durationMs }; break; }
                 }
                 syncSteps();
               },
               onDone: (stats) =>
-                setMessages((prev) => {
-                  const next = [...prev];
-                  const last = next[next.length - 1];
-                  if (last?.role === "assistant") {
-                    const st = stats as Message["stats"];
-                    next[next.length - 1] = {
-                      ...last,
-                      id: last.id === "local-assistant-streaming" ? `local-${Date.now()}` : last.id,
-                      // completion time drives the bubble's date/time stamp
-                      created_at: Date.now() / 1000,
-                      stats: st,
-                      steps: st?.steps ?? [...stepsRef.current],
-                    };
-                  }
-                  return next;
-                }),
+                setMessages((prev) => prev.map((m) =>
+                  m.id === tempAssistantId ? { ...m, created_at: Date.now() / 1000, stats: stats as Message["stats"], steps: (stats as any)?.steps ?? [...stepsRef.current] } : m)),
               onError: (detail) => setError(detail),
+              onApproval: (approval) => {
+                setApprovalExpiresAt(approval.expires_at);
+                openApproval(approval.model, approval.prompt, "agent-cloud", approval.approval_id, approval.adapter);
+              },
             },
             controller.signal,
           );
         })
         .catch((e: unknown) => {
-          if ((e as { name?: string })?.name !== "AbortError") {
-            setError(String((e as Error)?.message ?? e));
-          }
+          if ((e as { name?: string })?.name !== "AbortError") setError(String((e as Error)?.message ?? e));
         })
         .finally(() => {
           setStreaming(false);
           abortRef.current = null;
-          void conversationId;
           refreshConversations();
+          if (conversationId) api.getConversation(conversationId).then((r) => setMessages(r.messages)).catch(() => undefined);
         });
     },
-    [activeId, model, streaming, refreshConversations],
+    [activeId, openApproval, refreshConversations],
   );
 
-  const stop = useCallback(() => {
-    abortRef.current?.abort();
-  }, []);
+  const send = useCallback(
+    (content: string) => {
+      if (!model || streaming) return;
+      // Adapter models: exact-payload approval before any traffic.
+      if (openaiModels.includes(model)) {
+        openApproval(model, content, "openai", undefined, "openai");
+        return;
+      }
+      if (anthropicModels.includes(model)) {
+        openApproval(model, content, "openai", undefined, "anthropic");
+        return;
+      }
+      if (geminiModels.includes(model)) {
+        openApproval(model, content, "openai", undefined, "gemini");
+        return;
+      }
+      const selected = models.find((m) => m.name === model);
+      // Ollama cloud models: approval, then stream via the local Ollama endpoint.
+      if (selected?.cloud) {
+        openApproval(model, content, "ollama-cloud");
+        return;
+      }
+      startStreaming(model, content);
+    },
+    [model, streaming, models, openaiModels, anthropicModels, geminiModels,
+     openApproval, startStreaming],
+  );
+
+  /** Approve the selected cloud model: exactly one request fires. */
+  const approveCloudChat = useCallback(async () => {
+    if (!approvalPayload) return;
+    const { model: approvedModel, content: approvedContent, kind, approvalId,
+      adapter } = approvalPayload;
+    setApprovalOpen(false);
+    setApprovalPayload(null);
+    setApprovalExpiresAt(null);
+    // Ollama cloud models run through the local Ollama endpoint (still a cloud
+    // request, but NOT an OpenAI call). OpenAI models use the adapter endpoint.
+    if (kind === "ollama-cloud") {
+      startStreaming(approvedModel, approvedContent);
+      return;
+    }
+    if (kind === "agent-cloud" && approvalId) {
+      try {
+        const res = await api.approveCloud(approvalId, activeId ?? "");
+        if (res.ok && activeId) {
+          const conv = await api.getConversation(activeId);
+          setMessages(conv.messages);
+          refreshConversations();
+        } else {
+          setError(res.error ?? "Cloud approval failed.");
+        }
+      } catch (e) {
+        setError(String((e as Error)?.message ?? e));
+      }
+      return;
+    }
+    try {
+      let cid = activeId;
+      if (!cid) {
+        const created = await api.createConversation(approvedModel);
+        cid = created.id;
+        setActiveId(cid);
+      }
+      const res = await api.cloudChat({
+        conversation_id: cid,
+        model: approvedModel,
+        adapter: adapter ?? "openai",
+        messages: [{ role: "user", content: approvedContent }],
+      });
+      if (res.ok) {
+        const conv = await api.getConversation(cid);
+        setMessages(conv.messages);
+        refreshConversations();
+      } else {
+        setError(res.error ?? "Cloud chat rejected by backend.");
+      }
+    } catch (e) {
+      setError(String((e as Error)?.message ?? e));
+    }
+  }, [activeId, approvalPayload, refreshConversations, startStreaming]);
+
+  const stop = useCallback(() => { abortRef.current?.abort(); }, []);
   const onStopRef = useRef(stop);
   onStopRef.current = stop;
+
+  const regenerate = useCallback((assistantMessageId: string) => {
+    if (!activeId || streaming || !model) return;
+    const idx = messages.findIndex((m) => m.id === assistantMessageId);
+    if (idx <= 0) return;
+    let userIdx = -1;
+    for (let i = idx - 1; i >= 0; i--) { if (messages[i].role === "user") { userIdx = i; break; } }
+    if (userIdx < 0) return;
+    const prompt = messages[userIdx].content;
+    api.truncateConversationFrom(activeId, messages[userIdx].id)
+      .then(() => { setMessages((prev) => prev.slice(0, userIdx)); startStreaming(model, prompt); })
+      .catch((e) => setError(String((e as Error)?.message ?? e)));
+  }, [activeId, messages, model, startStreaming, streaming]);
 
   // -- folder scope modal ------------------------------------------------
   const [scopeOpen, setScopeOpen] = useState(false);
@@ -273,6 +489,29 @@ export default function App() {
   const [webEnabled, setWebEnabled] = useState(false);
   const [webConfigured, setWebConfigured] = useState(false);
   const [webError, setWebError] = useState<string | null>(null);
+
+  // -- first-run wizard ---------------------------------------------------
+  const [firstRunOpen, setFirstRunOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tokenCopied, setTokenCopied] = useState(false);
+  const [keepAlive, setKeepAlive] = useState("30m");
+  const [promptPrefix, setPromptPrefix] = useState("");
+  const [settingsSaved, setSettingsSaved] = useState(false);
+  const [approvals, setApprovals] = useState<Array<{
+    id: string;
+    model: string;
+    adapter: string;
+    created_at: number;
+    status: string;
+  }>>([]);
+  const [approvalsError, setApprovalsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    api.listCloudApprovals(20)
+      .then((r) => { setApprovals(r.approvals); setApprovalsError(null); })
+      .catch((e) => setApprovalsError(String(e.message ?? e)));
+  }, [settingsOpen]);
 
   const openScope = useCallback(() => {
     setScopeError(null);
@@ -325,6 +564,28 @@ export default function App() {
       .catch((e) => setWebError(String(e.message ?? e)));
   }, []);
 
+  const completeFirstRun = useCallback(() => {
+    api.setSetting("first_run_completed", new Date().toISOString())
+      .then(() => setFirstRunOpen(false))
+      .catch((e) => setError(String((e as Error)?.message ?? e)));
+  }, []);
+
+  const saveChatSettings = useCallback(() => {
+    Promise.all([
+      api.setSetting("ollama_keep_alive", keepAlive || "30m"),
+      api.setSetting("ollama_prompt_prefix", promptPrefix || ""),
+    ]).then(() => { setSettingsSaved(true); setTimeout(() => setSettingsSaved(false), 1200); })
+      .catch((e) => setError(String((e as Error)?.message ?? e)));
+  }, [keepAlive, promptPrefix]);
+
+  const copyToken = useCallback(() => {
+    const token = getToken();
+    if (!token) return;
+    navigator.clipboard?.writeText(token)
+      .then(() => { setTokenCopied(true); setTimeout(() => setTokenCopied(false), 1200); })
+      .catch(() => undefined);
+  }, []);
+
   return (
     <div className="app">
       <Sidebar
@@ -335,6 +596,7 @@ export default function App() {
         onNewChat={newChat}
         onDelete={deleteConversation}
         onExport={exportConversation}
+        onRename={renameConversation}
       />
       <main className="main">
         <header className="topbar">
@@ -355,21 +617,48 @@ export default function App() {
                 </optgroup>
               )}
               {cloudModels.length > 0 && (
-                <optgroup label="Cloud (via Ollama)">
+                <optgroup label="Cloud (Ollama)">
                   {cloudModels.map((m) => (
-                    <option key={m.name} value={m.name}>
-                      {m.name}
+                    <option key={m.name} value={m.name} className='cloud-model-option'>
+                      {"\u2601 "}{m.name}
                     </option>
                   ))}
                 </optgroup>
               )}
-            </select>
+              {openaiModels.length > 0 && (
+                <optgroup label="Cloud (OpenAI)">
+                  {openaiModels.map((m) => (
+                    <option key={`openai-${m}`} value={m}>{m}</option>
+                  ))}
+                </optgroup>
+              )}
+              {anthropicModels.length > 0 && (
+                <optgroup label="Cloud (Anthropic)">
+                  {anthropicModels.map((m) => (
+                    <option key={`anthropic-${m}`} value={m}>{m}</option>
+                  ))}
+                </optgroup>
+              )}
+              {geminiModels.length > 0 && (
+                <optgroup label="Cloud (Gemini)">
+                  {geminiModels.map((m) => (
+                    <option key={`gemini-${m}`} value={m}>{m}</option>
+                  ))}
+                </optgroup>
+              )}
+              </select>
           </div>
           <button type="button" className="scope-btn" onClick={openScope} title="Manage folders the agent may read">
             ⚙ Folders
           </button>
           <button type="button" className={`web-btn ${webEnabled ? "on" : ""}`} onClick={openWeb} title={`Web search (${webConfigured ? "configured" : "not configured"})`}>
             {webEnabled ? "🌐 Web ON" : "🌐 Web OFF"}
+          </button>
+          <button type="button" className="scope-btn" onClick={() => setRemindersOpen(true)} title="Reminders">
+            Reminders
+          </button>
+          <button type="button" className="scope-btn" onClick={() => setSettingsOpen(true)} title="Settings">
+            ⚙ Settings
           </button>
         </header>
         <div
@@ -380,7 +669,7 @@ export default function App() {
             pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
           }}
         >
-          <MessageList messages={messages} streaming={streaming} error={error} />
+          <MessageList messages={messages} streaming={streaming} error={error} onRegenerate={regenerate} />
         </div>
         <Composer disabled={!model} streaming={streaming} onSend={send} onStop={stop} />
         {scopeOpen && (
@@ -442,6 +731,175 @@ export default function App() {
                 {!webConfigured && <span style={{ color: "#ef4444", fontSize: 12 }}>⚠ TAVILY_API_KEY not set</span>}
               </div>
               {webError && <div className="modal-error">⚠ {webError}</div>}
+            </div>
+          </div>
+        )}
+        {approvalOpen && (
+          <div className="modal-overlay" onClick={() => dismissApproval()}>
+            <div className="modal approval-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Cloud chat approval">
+              <div className="modal-head">
+                <h2>Cloud model approval</h2>
+                <button type="button" className="modal-close" onClick={() => dismissApproval()} aria-label="Close">×</button>
+              </div>
+              <div className="modal-body">
+                <p className="modal-sub">
+                  {approvalPayload?.kind === "ollama-cloud"
+                    ? "You are about to use an Ollama cloud model. Approving sends this request to the Ollama cloud service — no OpenAI request is made."
+                    : approvalPayload?.kind === "agent-cloud"
+                      ? approvalPayload.adapter === "gemini"
+                        ? "The agent requested a Gemini call. Approving sends exactly one request with the previewed prompt — no other traffic."
+                        : "The agent requested a cloud call. Approving sends exactly one request with the previewed prompt."
+                      : approvalPayload?.adapter === "anthropic"
+                        ? "You are about to use an Anthropic model. Approving sends exactly one request to Anthropic — no other traffic."
+                        : approvalPayload?.adapter === "gemini"
+                          ? "You are about to use a Gemini model. Approving sends exactly one request to Google Gemini — no other traffic."
+                          : "You are about to use an OpenAI model. Approving sends exactly one request to OpenAI — no other traffic."}
+                </p>
+                {approvalPayload?.kind === "agent-cloud" && approvalExpiresAt !== null && (
+                  <p className="modal-note">
+                    Expires in {Math.max(0, Math.floor((approvalExpiresAt - nowTick / 1000) / 60))}:
+                    {String(Math.max(0, Math.floor((approvalExpiresAt - nowTick / 1000) % 60))).padStart(2, "0")}
+                  </p>
+                )}
+                <div className="approval-preview">
+                  <div className="approval-preview-item">
+                    <span className="approval-preview-label">Model</span>
+                    <span className="approval-preview-value">{approvalPayload?.model ?? "—"}</span>
+                  </div>
+                  <div className="approval-preview-item">
+                    <span className="approval-preview-label">Messages</span>
+                    <span className="approval-preview-value">{approvalPayload?.messageCount ?? 0}</span>
+                  </div>
+                  {approvalPayload?.content && (
+                    <div className="approval-preview-item">
+                      <span className="approval-preview-label">Content</span>
+                      <span className="approval-preview-value">{approvalPayload.content}</span>
+                    </div>
+                  )}
+                </div>
+                <p className="modal-note">Denied = zero cloud traffic. No request is sent.</p>
+              </div>
+              <div className="modal-foot">
+                <button type="button" className="btn ghost" onClick={() => dismissApproval()}>Cancel</button>
+                <button type="button" className="btn primary" onClick={approveCloudChat}>Approve</button>
+              </div>
+            </div>
+          </div>
+        )}
+        {remindersOpen && (
+          <div className="modal-overlay" onClick={() => setRemindersOpen(false)}>
+            <div className="modal reminders-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Reminders">
+              <div className="modal-head">
+                <h2>Reminders</h2>
+                <button type="button" className="modal-close" onClick={() => setRemindersOpen(false)} aria-label="Close">×</button>
+              </div>
+              <div className="modal-body">
+                <p className="modal-sub">Due reminders show a Windows notification every 30 seconds while the app is running.</p>
+                <div className="reminder-add">
+                  <input
+                    type="text"
+                    value={reminderInput.title}
+                    onChange={(e) => setReminderInput({ ...reminderInput, title: e.target.value })}
+                    placeholder="What should I remind you about?"
+                  />
+                  <input
+                    type="datetime-local"
+                    value={reminderInput.due_at}
+                    onChange={(e) => setReminderInput({ ...reminderInput, due_at: e.target.value })}
+                  />
+                  <button type="button" className="btn primary" onClick={saveReminder} disabled={!reminderInput.title.trim() || !reminderInput.due_at}>Add</button>
+                </div>
+                {reminderError && <div className="modal-error">⚠ {reminderError}</div>}
+                <ul className="reminder-list">
+                  {reminders.length === 0 && <li className="reminder-empty">No reminders yet.</li>}
+                  {reminders.map((r) => (
+                    <li key={r.id} className={r.active ? "" : "inactive"}>
+                      <input
+                        type="checkbox"
+                        checked={!!r.active}
+                        onChange={() => toggleReminder(r.id)}
+                        title={r.active ? "Deactivate" : "Activate"}
+                      />
+                      <span className="reminder-title">{r.title}</span>
+                      <span className="reminder-due">{new Date(r.due_at * 1000).toLocaleString()}{r.notified_at ? " ✓ notified" : ""}</span>
+                      <button type="button" onClick={() => deleteReminder(r.id)} aria-label={`Delete ${r.title}`}>×</button>
+                    </li>
+                  ))}
+                </ul>
+                <div className="reminder-foot">
+                  <button type="button" className="btn ghost" onClick={downloadIcs}>Download .ics (calendar)</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+        {settingsOpen && (
+          <div className="modal-overlay" onClick={() => setSettingsOpen(false)}>
+            <div className="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Settings">
+              <div className="modal-head">
+                <h2>Settings</h2>
+                <button type="button" className="modal-close" onClick={() => setSettingsOpen(false)} aria-label="Close">×</button>
+              </div>
+              <div className="modal-body">
+                <p className="modal-sub">Local API, Ollama chat defaults, and cloud-approval audit. No secrets are shown or sent to cloud from this panel.</p>
+                <div className="settings-row"><span>API URL</span><code>{API_BASE}</code></div>
+                <div className="settings-row"><span>API token</span><code>{getToken() ? "••••••••••••" : "not set"}</code></div>
+                <div className="modal-actions">
+                  <button type="button" className="btn ghost" onClick={copyToken}>{tokenCopied ? "Copied" : "Copy token"}</button>
+                  <button type="button" className="btn primary" onClick={() => { const token = getToken(); if (token) window.open(`${window.location.origin}/?token=${encodeURIComponent(token)}`, "_blank"); }}>Open with token</button>
+                </div>
+                <div className="settings-section">
+                  <h3>Local chat (Ollama)</h3>
+                  <label className="settings-field"><span>Keep-alive</span>
+                    <input value={keepAlive} onChange={(e) => setKeepAlive(e.target.value)} placeholder="30m" spellCheck={false} />
+                  </label>
+                  <label className="settings-field"><span>Stable prompt prefix (prepended to chat/system context)</span>
+                    <textarea value={promptPrefix} onChange={(e) => setPromptPrefix(e.target.value)} rows={4} placeholder="Optional stable system/prefix text to improve prompt reuse..." />
+                  </label>
+                  <div className="modal-actions"><button type="button" className="btn primary" onClick={saveChatSettings}>{settingsSaved ? "Saved" : "Save chat settings"}</button></div>
+                  <p className="modal-note">Applies to local Ollama streaming chat/agent turns. Keep-alive and a stable prefix can improve warm-model and prefix-reuse behavior (observe TTFT in message stats).</p>
+                </div>
+                <div className="settings-section">
+                  <h3>Cloud approvals</h3>
+                  {approvalsError && <div className="modal-error">⚠ {approvalsError}</div>}
+                  {approvals.length === 0 && <p className="modal-note">No cloud approvals yet.</p>}
+                  <ul className="approval-audit">
+                    {approvals.map((a) => (
+                      <li key={a.id}>
+                        <span className={`audit-status ${a.status}`}>{a.status}</span>
+                        <span className="audit-model">{a.adapter}/{a.model}</span>
+                        <span className="audit-time">{new Date(a.created_at * 1000).toLocaleString()}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+        {firstRunOpen && (
+          <div className="modal-overlay">
+            <div className="modal" role="dialog" aria-label="Welcome to AgentSys">
+              <div className="modal-head">
+                <h2>Welcome to AgentSys</h2>
+              </div>
+              <div className="modal-body">
+                <p className="modal-sub">
+                  A local-first Windows assistant. Chat stays on this PC via Ollama
+                  unless you explicitly choose a cloud model or enable web search.
+                </p>
+                <ul className="modal-list">
+                  <li>Ollama must be running; AgentSys never starts or bundles models.</li>
+                  <li>File tools are read-only and limited to folders you approve.</li>
+                  <li>Web search is OFF by default; nothing leaves the machine until you enable it.</li>
+                  <li>Cloud models require per-request approval; API keys stay in Windows Credential Manager.</li>
+                </ul>
+                <div className="modal-actions">
+                  <button type="button" className="btn ghost" onClick={() => { setFirstRunOpen(false); openScope(); }}>Folders</button>
+                  <button type="button" className="btn ghost" onClick={() => { setFirstRunOpen(false); openWeb(); }}>Web privacy</button>
+                  <button type="button" className="btn primary" onClick={completeFirstRun}>Get started</button>
+                </div>
+              </div>
             </div>
           </div>
         )}

@@ -1,12 +1,14 @@
 """AgentSys desktop app entry point.
 
-Runs everything in ONE process with no terminal windows:
-  - the backend API (FastAPI) on 127.0.0.1:8175, in a daemon thread
+The shell process runs:
   - the UI file server on 127.0.0.1:8176, in a daemon thread
   - a native WebView2 window showing the UI
 
+The backend API (FastAPI) on 127.0.0.1:8175 runs as a separate sidecar
+process, supervised by a Windows Job Object so it cannot outlive the shell.
+
 Launching via pythonw.exe (see AgentSysStart.bat) shows no console at all;
-closing the window exits the app and all internal servers with it.
+closing the window stops the sidecar and exits the app.
 """
 
 from __future__ import annotations
@@ -14,14 +16,19 @@ from __future__ import annotations
 import faulthandler
 import logging
 import os
+import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
 import traceback
+import urllib.request
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from jobserver import assign_current_process_to_job, close_job
 
 API_PORT = 8175
 UI_PORT = 8176
@@ -32,6 +39,27 @@ UI_DIST = DESKTOP_DIR.parent / "frontend" / "dist"
 LOG_FILE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "AgentSys" / "prototype" / "app.log"
 
 LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+
+SIDECAR = DESKTOP_DIR / "sidecar.py"
+SIDECAR_LOG = LOG_FILE.parent / "sidecar.log"
+_sidecar: subprocess.Popen | None = None
+
+
+def api_token() -> str:
+    """Local API token shared by the backend and the UI URL."""
+    token = os.environ.get("AGENTSYS_API_TOKEN")
+    if token:
+        return token
+    path = LOG_FILE.parent / "api_token.txt"
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        token = ""
+    if not token:
+        token = secrets.token_urlsafe(32)
+        path.write_text(token, encoding="utf-8")
+    os.environ["AGENTSYS_API_TOKEN"] = token
+    return token
 
 # Log to a file: pythonw has no stdout/stderr.
 logging.basicConfig(
@@ -84,19 +112,63 @@ def wait_port(port: int, timeout_s: float = 20.0) -> bool:
     return False
 
 
-def start_api() -> None:
+def start_sidecar(token: str) -> subprocess.Popen | None:
+    """Launch the backend sidecar and assign it to the job object."""
+    global _sidecar
     if port_in_use(API_PORT):
-        logging.info("API port %d already in use — reusing existing backend.", API_PORT)
-        return
+        logging.info("API port %d already in use — reusing existing backend.",
+                     API_PORT)
+        return None
+    env = os.environ.copy()
+    env["AGENTSYS_API_TOKEN"] = token
+    env["PORT"] = str(API_PORT)
     try:
-        sys.path.insert(0, str(BACKEND_DIR))
-        import uvicorn
-        from main import app
-
-        uvicorn.run(app, host="127.0.0.1", port=API_PORT,
-                    log_level="warning", access_log=False)
+        log = open(SIDECAR_LOG, "a", encoding="utf-8")
+        _sidecar = subprocess.Popen(
+            [sys.executable, str(SIDECAR)],
+            cwd=str(BACKEND_DIR),
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            creationflags=(subprocess.CREATE_NO_WINDOW
+                           | subprocess.CREATE_NEW_PROCESS_GROUP),
+        )
     except Exception:
-        logging.error("API thread failed:\n%s", traceback.format_exc())
+        logging.error("Sidecar launch failed:\n%s", traceback.format_exc())
+        return None
+    if _sidecar.pid:
+        assign_current_process_to_job(_sidecar.pid)
+    logging.info("Sidecar started pid=%s", _sidecar.pid)
+    return _sidecar
+
+
+def stop_sidecar(token: str) -> None:
+    """Ask the sidecar to checkpoint and exit; terminate it if it does not."""
+    global _sidecar
+    proc = _sidecar
+    _sidecar = None
+    if proc is None:
+        return
+    if proc.poll() is None:
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{API_PORT}/api/shutdown",
+                method="POST",
+                headers={"X-AgentSys-Token": token},
+            )
+            urllib.request.urlopen(req, timeout=2).read()
+        except Exception:
+            logging.info("Shutdown request failed; terminating sidecar.")
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            logging.info("Sidecar did not exit; terminating pid=%s", proc.pid)
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()
+    logging.info("Sidecar stopped pid=%s", proc.pid)
 
 
 def start_ui() -> None:
@@ -133,24 +205,28 @@ def select_folder() -> str | None:
 
 def main() -> None:
     logging.info("AgentSys desktop app starting.")
+    token = api_token()
     if not UI_DIST.is_dir():
         logging.error("UI build missing at %s — run `npm run build` in app/frontend.", UI_DIST)
 
-    threading.Thread(target=start_api, name="agentsys-api", daemon=True).start()
     threading.Thread(target=start_ui, name="agentsys-ui", daemon=True).start()
+    start_sidecar(token)
 
-    # The window opens once the UI is being served; the UI itself reports
-    # backend/Ollama status, so a slow API start is visible to the user.
+    # The window opens once the UI and API are being served; the UI itself
+    # reports backend/Ollama status, so a slow start is visible to the user.
     ui_ready = wait_port(UI_PORT, 15)
     if not ui_ready:
         logging.error("UI server did not come up; opening window anyway.")
+    api_ready = wait_port(API_PORT, 20)
+    if not api_ready:
+        logging.error("API sidecar did not come up; opening window anyway.")
 
     import webview
 
     try:
         window = webview.create_window(
             "AgentSys",
-            f"http://127.0.0.1:{UI_PORT}/",
+            f"http://127.0.0.1:{UI_PORT}/?token={token}",
             width=1180,
             height=780,
             min_size=(880, 560),
@@ -162,6 +238,10 @@ def main() -> None:
         logging.error("WebView2 window failed:\n%s", traceback.format_exc())
         raise
     finally:
+        # Ask the sidecar to checkpoint WAL and exit, then kill any survivor
+        # via the job object when this shell process exits.
+        stop_sidecar(token)
+        close_job()
         # Watchdog: this line in app.log means the window loop returned and the
         # app is shutting down by choice. If a process death leaves NO exit
         # line and NO fault/exception dump, the process died silently.

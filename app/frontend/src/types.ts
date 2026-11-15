@@ -4,6 +4,8 @@ export interface ConversationSummary {
   model: string | null;
   created_at: number;
   updated_at: number;
+  created_at_utc?: string;
+  updated_at_utc?: string;
   preview?: string | null;
 }
 
@@ -16,11 +18,14 @@ export interface ToolStep {
 }
 
 export interface MessageStats {
+  first_token_s?: number;
   elapsed_s?: number;
   output_tokens?: number;
   prompt_tokens?: number;
   tokens_per_s?: number;
   stopped?: boolean;
+  cloud?: boolean;
+  adapter?: string;
   steps?: ToolStep[];
 }
 
@@ -33,6 +38,7 @@ export interface Message {
   stats?: MessageStats;
   steps?: ToolStep[];
   created_at: number;
+  created_at_utc?: string;
 }
 
 export interface ModelInfo {

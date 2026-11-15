@@ -11,6 +11,7 @@ hard-coded or placed in .env. Zero traffic without consent.
 from __future__ import annotations
 
 import json
+import os
 from typing import Any, AsyncIterator
 
 import httpx
@@ -110,8 +111,15 @@ class OllamaClient:
                         yield chunk
         except OllamaError:
             raise
+        except httpx.TimeoutException as exc:
+            raise OllamaError(
+                "Timed out waiting for Ollama — the model may be loading or the system is busy. "
+                "Try again once Ollama is responsive.") from exc
         except httpx.HTTPStatusError as exc:
             raise OllamaError(f"Ollama returned {exc.response.status_code} for model '{model}'.") from exc
+        except httpx.ConnectError as exc:
+            raise OllamaError(
+                "Cannot reach Ollama — make sure it is running (ollama serve) and try again.") from exc
         except httpx.HTTPError as exc:
             raise OllamaError(
                 "Lost connection to Ollama mid-generation — make sure it is still running.") from exc
@@ -119,6 +127,8 @@ class OllamaClient:
 # -- Cloud adapter (OpenAI) -----------------------------------------------------
 
 _OPENAI_BASE_URL = "https://api.openai.com/v1"
+_ANTHROPIC_BASE_URL = "https://api.anthropic.com"
+_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
 def _credential_manager_read(target: str) -> str | None:
     """Read a generic credential's secret from Windows Credential Manager.
@@ -226,8 +236,131 @@ class OpenAIAdapter:
             await self._client.aclose()
 
 
+class AnthropicAdapter:
+    """Anthropic Messages API adapter (staged second, ADR-009).
+
+    Same contract as OpenAIAdapter: disabled without a Credential Manager key,
+    one request per approved call, never auto-executed.
+    """
+
+    def __init__(self) -> None:
+        self._api_key = _credential_manager_read("AgentSys-Anthropic")
+        self._client = (
+            httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=5.0, read=60.0, write=30.0, pool=5.0),
+                headers={
+                    "x-api-key": self._api_key,
+                    "anthropic-version": "2023-06-01",
+                } if self._api_key else {},
+            )
+            if self._api_key
+            else None
+        )
+
+    @property
+    def configured(self) -> bool:
+        return bool(self._api_key)
+
+    async def chat(self, model: str, messages: list[dict[str, Any]]) -> str:
+        if self._client is None:
+            raise CloudAdapterError(
+                "Anthropic adapter not configured: no API key in Windows Credential Manager."
+            )
+        system = "\n".join(m["content"] for m in messages if m["role"] == "system")
+        turns = [{"role": m["role"], "content": m["content"]}
+                 for m in messages if m["role"] in ("user", "assistant")]
+        payload: dict[str, Any] = {
+            "model": model,
+            "max_tokens": 1024,
+            "messages": turns,
+        }
+        if system:
+            payload["system"] = system
+        try:
+            response = await self._client.post(
+                f"{_ANTHROPIC_BASE_URL}/v1/messages", json=payload
+            )
+            response.raise_for_status()
+            data = response.json()
+            return "".join(block.get("text", "") for block in data.get("content", []))
+        except httpx.HTTPStatusError as exc:
+            raise CloudAdapterError(
+                f"Anthropic API error {exc.response.status_code}: {exc.response.text}"
+            ) from exc
+        except Exception as exc:
+            raise CloudAdapterError(f"Anthropic adapter failed: {exc}") from exc
+
+    async def close(self) -> None:
+        if self._client:
+            await self._client.aclose()
+
+
+class GeminiAdapter:
+    """Google Gemini API adapter (free-tier friendly).
+
+    Key is read from Windows Credential Manager target ``AgentSys-Gemini``.
+    The key is sent as a query parameter, so it is never placed in logs or
+    response bodies.
+    """
+
+    def __init__(self) -> None:
+        self._api_key = _credential_manager_read("AgentSys-Gemini")
+        read_timeout = float(os.environ.get("AGENTSYS_GEMINI_READ_TIMEOUT", "120"))
+        self._client = (
+            httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=5.0, read=read_timeout, write=30.0, pool=5.0),
+            )
+            if self._api_key
+            else None
+        )
+
+    @property
+    def configured(self) -> bool:
+        return bool(self._api_key)
+
+    async def chat(self, model: str, messages: list[dict[str, Any]]) -> str:
+        if self._client is None:
+            raise CloudAdapterError(
+                "Gemini adapter not configured: no API key in Windows Credential Manager."
+            )
+        system = "\n".join(m["content"] for m in messages if m["role"] == "system")
+        contents = [
+            {"role": "user" if m["role"] == "user" else "model",
+             "parts": [{"text": m["content"]}]}
+            for m in messages if m["role"] in ("user", "assistant")
+        ]
+        payload: dict[str, Any] = {"contents": contents}
+        if system:
+            payload["systemInstruction"] = {"parts": [{"text": system}]}
+        try:
+            response = await self._client.post(
+                f"{_GEMINI_BASE_URL}/models/{model}:generateContent",
+                params={"key": self._api_key},
+                json=payload,
+            )
+            response.raise_for_status()
+            data = response.json()
+            return "".join(
+                part.get("text", "")
+                for candidate in data.get("candidates", [])
+                for part in candidate.get("content", {}).get("parts", [])
+            )
+        except httpx.HTTPStatusError as exc:
+            raise CloudAdapterError(
+                f"Gemini API error {exc.response.status_code}: {exc.response.text}"
+            ) from exc
+        except Exception as exc:
+            raise CloudAdapterError(f"Gemini adapter failed: {exc}") from exc
+
+    async def close(self) -> None:
+        if self._client:
+            await self._client.aclose()
+
+
 # Global instance so the backend can import it
 _openai_adapter: OpenAIAdapter | None = None
+_anthropic_adapter: AnthropicAdapter | None = None
+_gemini_adapter: GeminiAdapter | None = None
 
 
 def init_openai_adapter() -> OpenAIAdapter | None:
@@ -248,3 +381,33 @@ def init_openai_adapter() -> OpenAIAdapter | None:
 def get_openai_adapter() -> OpenAIAdapter | None:
     """Return the initialized OpenAI adapter, or None."""
     return _openai_adapter
+
+
+def init_anthropic_adapter() -> AnthropicAdapter | None:
+    """Initialize the Anthropic adapter (called once at startup)."""
+    global _anthropic_adapter
+    if _anthropic_adapter is None:
+        adapter = AnthropicAdapter()
+        if adapter.configured:
+            _anthropic_adapter = adapter
+    return _anthropic_adapter
+
+
+def get_anthropic_adapter() -> AnthropicAdapter | None:
+    """Return the initialized Anthropic adapter, or None."""
+    return _anthropic_adapter
+
+
+def init_gemini_adapter() -> GeminiAdapter | None:
+    """Initialize the Gemini adapter (called once at startup)."""
+    global _gemini_adapter
+    if _gemini_adapter is None:
+        adapter = GeminiAdapter()
+        if adapter.configured:
+            _gemini_adapter = adapter
+    return _gemini_adapter
+
+
+def get_gemini_adapter() -> GeminiAdapter | None:
+    """Return the initialized Gemini adapter, or None."""
+    return _gemini_adapter

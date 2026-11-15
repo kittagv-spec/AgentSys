@@ -1,9 +1,9 @@
 # AgentSys Phase 0 Threat Model
 
-**Status:** Finalized for Phase 0 (2026-11-14) — open items carry a Phase 1/2 deferral trajectory  
-**Date:** 2026-11-13 (updated 2026-11-14)  
+**Status:** Phase 0 finalized (2026-11-14); Phase 1 secure-skeleton controls implemented and verified (2026-11-14). Residual items deferred with explicit gates (clean-machine regression, live cloud captures, signing/SmartScreen for public distribution).  
+**Date:** 2026-11-13 (updated 2026-11-14, Phase 1 exit)  
 **Scope:** V1 local Windows desktop application (AgentSys) running on Windows 11 Pro 22621  
-**Source:** Product Plan v1.3, Architecture v1.3, Execution Plan v1.3, ADR-001 through ADR-009
+**Source:** Product Plan v1.3, Architecture v1.3, Execution Plan v1.3, ADR-001 through ADR-012
 
 ## 1. System Overview
 
@@ -59,7 +59,7 @@ Cloud adapters are disabled by default. API keys stored in Windows Credential Ma
 ### T-04: Cloud API key leakage
 **Description:** Cloud adapter API keys could appear in logs, UI, or be transmitted without approval.  
 **Mitigation:** Cloud disabled by default. Keys stored in Windows Credential Manager (not in config files or environment). Exact prompt and document excerpts previewed before sending. Each request requires one-time approval. Zero cloud traffic without approval verified by network capture.  
-**ADR Reference:** ADR-009 (Proposed/Open)
+**ADR Reference:** ADR-009 (Accepted 2026-11-14; OpenAI adapter implemented; approval-chip wiring and network-capture validation remain Phase 1)
 
 ### T-05: Ollama compromise or unavailability
 **Description:** Ollama could be compromised, return malicious output, or be unreachable.  
@@ -83,8 +83,8 @@ Cloud adapters are disabled by default. API keys stored in Windows Credential Ma
 
 ### T-09: Resource exhaustion from concurrent model loading
 **Description:** Loading multiple Ollama models concurrently could exhaust 16 GB RAM, causing system instability.  
-**Mitigation:** bench2.py v2.1 `stop_loaded_models()` unloads models before benchmarking. `check_machine_state()` requires ≥10 GB free RAM for clean runs. Proposed resource guard: diagnostics for free RAM, resident models, CPU load; load warning at model resident size + 3 GB margin; pause indexing/OCR below threshold; one-loaded-model recommendation.  
-**ADR Reference:** Architecture v1.3.2 proposed resource guard (not yet approved)
+**Mitigation:** bench2.py v2.1 `stop_loaded_models()` unloads models before benchmarking. `check_machine_state()` requires ≥10 GB free RAM for clean runs. Accepted resource guard (ADR-011): diagnostics for free RAM, resident models, CPU load; load warning at model resident size + 3 GB margin; one-loaded-model recommendation. Pause/refuse is a Phase 2 addition.  
+**ADR Reference:** Architecture v1.3.2 resource guard accepted (ADR-011, 2026-11-14)
 
 ### T-10: Insecure dependency installation
 **Description:** Python 3.14 Chocolatey installation found broken (missing python.exe). Unverified Python versions could introduce supply chain risk.  
@@ -110,16 +110,17 @@ Cloud adapters are disabled by default. API keys stored in Windows Credential Ma
 
 1. **Python version (ADR-006):** **DONE** — Python 3.13 selected as Windows backend; Python 3.12 for desktop shell (pywebview). Lockfile pinned. (Was: Spike in progress. Python 3.14 via Chocolatey is broken (missing python.exe). Python 3.13 not yet installed. Decision pending.)
 2. **PDF extraction library (ADR-007):** **pypdf v7.1.0** selected as Phase 0 candidate. Works on Python 3.13 (tested). Licensing: pypdf is MIT/BSD compatible; no AGPL conflict. Licensing review pending before final acceptance. (Was: No library selected. Licensing review pending.)
-3. **Cloud adapters (ADR-009):** Proposed/Open. Approve or reject; verify zero cloud traffic without approval. (unchanged)
-4. **Resource guard (Architecture v1.3.2):** Proposed, not approved. Includes RAM diagnostics, load threshold, one-loaded-model recommendation. (unchanged)
+3. **Cloud adapters (ADR-009):** Accepted 2026-11-14. OpenAI/Anthropic/Gemini adapters, Credential Manager key storage, exact-payload approval chip, tool-loop pause/claim, one-time/hash/expiry/rate-limit/audit, and offline zero-traffic verification implemented. Remaining: live provider captures with funded/valid keys (OpenAI key present but `429 insufficient_quota`; Anthropic key absent; Gemini key present with prior live `gemini-3-flash-preview` approval success, `gemini-3.8-flash` live validation skipped; live captures deferred by user).
+4. **Resource guard (ADR-011):** ACCEPTED 2026-11-14. Read-only diagnostics and load warning implemented; pause/refuse is Phase 2.
 5. **Vector store (ADR-005):** **DONE** — Chroma vs SQLite comparison documented (Phase 0 deferral). SQLite as default vector store for Phase 0; Chroma integration for Phase 1/2. (Was: Proposed. Compare Chroma with embedded SQLite alternative before final acceptance.)
+6. **Installer integrity/distribution (Phase 1):** NSIS/MSI rebuilt and uninstall-smoke-verified (2026-11-14); Defender custom scans clean. **Code signing deferred (required before public distribution).** SmartScreen/clean-machine regression pending (Windows Sandbox requires elevation / no clean VM).
 
 ## 6. Validation / Follow-up
 
 - ✅ Complete ADR-006 spike: Python 3.13 selected as Windows backend; Python 3.12 for desktop shell (pywebview). Lockfile pinned with exact versions.
 - ✅ Complete ADR-007: pypdf v7.1.0 selected as Phase 0 candidate; works on Python 3.13; licensing: MIT/BSD (no AGPL conflict). Licensing review before final acceptance.
-- ✅ Review and approve/reject ADR-004 amendment, ADR-005, ADR-008, ADR-009
-- ✅ Implement resource guard diagnostics (free RAM, resident models, CPU load) — proposed for Phase 1
+- ✅ ADR-004 amendment (read-only auto-exemption) and ADR-005 (vector-store deferral) accepted; ADR-008 reminders accepted; ADR-009 cloud adapters accepted (wiring/validation remain Phase 1)
+- ✅ Resource guard diagnostics implemented (free RAM, resident models, CPU load); accepted under ADR-011; pause/refuse deferred to Phase 2
 - ✅ Run clean-system benchmark (≥10 GB free RAM) then typical-desktop benchmark
 - ✅ Expand golden document set with representative personal documents (20–30 docs, 60 questions, 15+ unanswerable)
 - ✅ Verify C: drive ≥20 GB free (currently 30.90 GB ✅)
