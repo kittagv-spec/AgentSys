@@ -131,6 +131,96 @@ def test_chunk_never_crosses_heading(isx):
     assert {c["heading_path"] for c in chunks} == {"A", "B"}
 
 
+def test_extract_csv_preserves_quoted_fields(isx, tmp_path):
+    import csv
+    import io
+    import extractors
+
+    f = tmp_path / "quoted.csv"
+    expected = [
+        ["Product", "Description", "Price"],
+        ["Widget", "Large, premium model", "1250"],
+        ["Part A", 'Contains "special" text', "500"],
+    ]
+
+    with f.open("w", encoding="utf-8", newline="") as stream:
+        csv.writer(stream).writerows(expected)
+
+    result = extractors.extract(f)
+    actual = list(csv.reader(io.StringIO(result.blocks[0].text)))
+
+    assert actual == expected
+
+
+def test_extract_tsv_uses_tab_delimiter(isx, tmp_path):
+    import csv
+    import io
+    import extractors
+
+    f = tmp_path / "data.tsv"
+    expected = [
+        ["Name", "Department", "Salary"],
+        ["Ravi", "Engineering", "50000"],
+        ["Kiran", "Production", "45000"],
+    ]
+
+    with f.open("w", encoding="utf-8", newline="") as stream:
+        csv.writer(stream, delimiter="\t").writerows(expected)
+
+    result = extractors.extract(f)
+    actual = list(
+        csv.reader(io.StringIO(result.blocks[0].text), delimiter="\t")
+    )
+
+    assert actual == expected
+
+
+def test_chunk_overlap_is_correct(isx):
+    import extractors
+
+    text = " ".join(f"token{i:03d}" for i in range(40))
+    extracted = extractors.Extracted(
+        title="overlap-test",
+        doc_kind="text",
+        extractor="plain",
+        blocks=[extractors.Block("Test", text)],
+    )
+
+    chunks = extractors.chunk(
+        extracted,
+        chunk_tokens=10,
+        overlap_tokens=2,
+    )
+
+    assert len(chunks) > 1
+
+    overlap_chars = 2 * extractors.CHARS_PER_TOKEN
+
+    for previous, current in zip(chunks, chunks[1:]):
+        expected_overlap = previous["text"][-overlap_chars:]
+        assert current["text"].startswith(expected_overlap)
+
+    assert [c["chunk_index"] for c in chunks] == list(range(len(chunks)))
+
+
+def test_chunk_rejects_invalid_parameters(isx):
+    import extractors
+
+    extracted = extractors.Extracted(
+        title="test",
+        doc_kind="text",
+        extractor="plain",
+        blocks=[extractors.Block("Test", "Some sample text.")],
+    )
+
+    with pytest.raises(ValueError):
+        extractors.chunk(extracted, chunk_tokens=0)
+
+    with pytest.raises(ValueError):
+        extractors.chunk(
+            extracted, chunk_tokens=10, overlap_tokens=10
+        )
+
 # -- pipeline ----------------------------------------------------------------
 
 def test_ingest_index_and_rescan(isx, corpus):

@@ -24,6 +24,16 @@
 
 ## 3. Phase 1 artifacts — current (unsigned, internal testing)
 
+> **2026-11-15 update:** releases 0.1.2–0.1.6 were produced via `scripts/build_frozen_release.ps1` (frozen packaging, WebView2 bootstrapper integration, centralized VERSION). **Current validated baseline: 0.1.6** (Sandbox install + desktop render + sidecar launch verified per user record; final Sandbox acceptance — shutdown/port release, in-app Tavily, Ollama discovery — pending). No MSI was built for 0.1.2+; 0.1.1 remains the last MSI. Preserve 0.1.5/0.1.6 artifacts; do not rebuild without a specific correction.
+>
+> | Artifact | SHA256 |
+> |---|---|
+> | `dist\AgentSys-0.1.6-setup.exe` (22:18:09) | `B592C46DD8FE35E02D01BBDB2A0E5DED8C5F65B934806CFFD6A6F7A6ACE18AB8` |
+> | `dist\AgentSys-0.1.6-win-x64.zip` (22:17:43) | `762EE3777EC459AB05CD14D11D47FD7638C00D2FD498D50DF01F56EF91FB2F33` |
+> | `dist\AgentSys-0.1.5-setup.exe` (21:44:49) | `AF3508FF7F8C3B522241C9AD4A24474597A0DF8A34C57548B90B1D521F5067BE` |
+> | `dist\AgentSys-0.1.5-win-x64.zip` (21:44:20) | `577EA3A1CE6FA3DBA2F8F2DF47AFDFF65539AB0036E00234C74C981F7A78FC3C` |
+> | `dist\AgentSys-0.1.1-setup.exe` / `.msi` / `-win-x64.zip` | see history (hashes verified 2026-11-15) |
+
 | Artifact | Build time | SHA256 | Checks |
 |----------|------------|--------|--------|
 | `dist\AgentSys-0.1.1-setup.exe` (NSIS) | 2026-11-14 22:29:55 | `D0212184762971ABBD51CD5E336941959442141DB8CD01648DBD7D719F061E0D` | Silent `/S` install & uninstall verified (files/shortcut/HKCU ARP removed, user data preserved). Defender: no threats. |

@@ -34,15 +34,34 @@ API_PORT = 8175
 UI_PORT = 8176
 
 DESKTOP_DIR = Path(__file__).resolve().parent
-BACKEND_DIR = DESKTOP_DIR.parent / "backend"
-UI_DIST = DESKTOP_DIR.parent / "frontend" / "dist"
+_IS_FROZEN = bool(getattr(sys, "frozen", False))
+APP_DIR = Path(sys.executable).resolve().parent if _IS_FROZEN else DESKTOP_DIR
+APP_ROOT = APP_DIR.parent.parent if _IS_FROZEN else DESKTOP_DIR.parent
+VERSION_FILE = APP_ROOT.parent / ("VERSION.txt" if _IS_FROZEN else "VERSION")
+
+
+def release_version() -> str:
+    value = VERSION_FILE.read_text(encoding="utf-8-sig").strip()
+    if not value:
+        raise RuntimeError(f"Empty AgentSys version file: {VERSION_FILE}")
+    return value
+BACKEND_DIR = (
+    APP_ROOT / "backend" / "AgentSysBackend"
+    if _IS_FROZEN else APP_ROOT / "backend"
+)
+UI_DIST = APP_ROOT / "frontend" / "dist"
 LOG_FILE = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "AgentSys" / "prototype" / "app.log"
 
 LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
 
-SIDECAR = DESKTOP_DIR / "sidecar.py"
+SIDECAR = (
+    BACKEND_DIR / "AgentSysBackend.exe"
+    if _IS_FROZEN else DESKTOP_DIR / "sidecar.py"
+)
 SIDECAR_LOG = LOG_FILE.parent / "sidecar.log"
 _sidecar: subprocess.Popen | None = None
+_ui_server: ThreadingHTTPServer | None = None
+_ui_thread: threading.Thread | None = None
 
 
 def api_token() -> str:
@@ -111,21 +130,47 @@ def wait_port(port: int, timeout_s: float = 20.0) -> bool:
         time.sleep(0.2)
     return False
 
+def wait_http(url: str, timeout_s: float = 20.0) -> bool:
+    """Wait until an HTTP endpoint returns a successful response."""
+    deadline = time.monotonic() + timeout_s
+    last_error = "No response"
+
+    while time.monotonic() < deadline:
+        try:
+            request = urllib.request.Request(
+                url,
+                headers={"User-Agent": "AgentSys-Startup/1.0"},
+            )
+            with urllib.request.urlopen(request, timeout=2) as response:
+                if response.status == 200:
+                    logging.info("HTTP readiness confirmed: %s", url)
+                    return True
+                last_error = f"HTTP {response.status}"
+        except Exception as exc:
+            last_error = str(exc)
+
+        time.sleep(0.25)
+
+    logging.error("HTTP readiness timeout: %s; last error: %s",
+                  url, last_error)
+    return False
+
 
 def start_sidecar(token: str) -> subprocess.Popen | None:
     """Launch the backend sidecar and assign it to the job object."""
     global _sidecar
     if port_in_use(API_PORT):
-        logging.info("API port %d already in use — reusing existing backend.",
+        logging.info("API port %d already in use â€” reusing existing backend.",
                      API_PORT)
         return None
     env = os.environ.copy()
     env["AGENTSYS_API_TOKEN"] = token
     env["PORT"] = str(API_PORT)
+    env["AGENTSYS_VERSION"] = release_version()
     try:
         log = open(SIDECAR_LOG, "a", encoding="utf-8")
         _sidecar = subprocess.Popen(
-            [sys.executable, str(SIDECAR)],
+            ([str(SIDECAR)] if _IS_FROZEN else [sys.executable, str(SIDECAR)]),
             cwd=str(BACKEND_DIR),
             env=env,
             stdout=log,
@@ -172,16 +217,69 @@ def stop_sidecar(token: str) -> None:
 
 
 def start_ui() -> None:
-    if port_in_use(UI_PORT):
-        logging.info("UI port %d already in use — reusing existing UI server.", UI_PORT)
-        return
+    """Create and start the owned UI HTTP server."""
+    global _ui_server, _ui_thread
+
+    class QuietHTTPRequestHandler(SimpleHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+    if not UI_DIST.is_dir():
+        raise FileNotFoundError(f"Frontend distribution missing: {UI_DIST}")
+
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", UI_PORT),
+        partial(QuietHTTPRequestHandler, directory=str(UI_DIST)),
+    )
+    server.daemon_threads = True
+    server.block_on_close = False
+
+    thread = threading.Thread(
+        target=server.serve_forever,
+        name="agentsys-ui",
+        daemon=True,
+    )
+
     try:
-        handler = partial(SimpleHTTPRequestHandler, directory=str(UI_DIST))
-        handler.log_message = lambda *a, **k: None  # silence per-request logging
-        httpd = ThreadingHTTPServer(("127.0.0.1", UI_PORT), handler)
-        httpd.serve_forever()
+        thread.start()
+        if not thread.is_alive():
+            raise RuntimeError("UI server thread failed to start.")
+
+        _ui_server = server
+        _ui_thread = thread
+
+        logging.info(
+            "UI server started: 127.0.0.1:%d; thread=%s",
+            UI_PORT,
+            thread.name,
+        )
     except Exception:
-        logging.error("UI thread failed:\n%s", traceback.format_exc())
+        server.server_close()
+        raise
+
+
+def stop_ui() -> None:
+    """Stop the owned UI server and release its socket."""
+    global _ui_server, _ui_thread
+
+    server = _ui_server
+    thread = _ui_thread
+    _ui_server = None
+    _ui_thread = None
+
+    if server is None:
+        return
+
+    try:
+        server.shutdown()
+        server.server_close()
+
+        if thread is not None:
+            thread.join(timeout=5)
+
+        logging.info("UI server stopped; socket released.")
+    except Exception:
+        logging.exception("UI server shutdown failed.")
 
 
 def select_folder() -> str | None:
@@ -198,7 +296,7 @@ def select_folder() -> str | None:
         if isinstance(result, str):
             return result
         return None
-    except Exception as exc:  # noqa: BLE001 — dialog failure is non-fatal
+    except Exception as exc:  # noqa: BLE001 â€” dialog failure is non-fatal
         logging.error("Folder picker dialog failed:\n%s", traceback.format_exc())
         return None
 
@@ -207,31 +305,77 @@ def main() -> None:
     logging.info("AgentSys desktop app starting.")
     token = api_token()
     if not UI_DIST.is_dir():
-        logging.error("UI build missing at %s — run `npm run build` in app/frontend.", UI_DIST)
+        logging.error("UI build missing at %s â€” run `npm run build` in app/frontend.", UI_DIST)
 
-    threading.Thread(target=start_ui, name="agentsys-ui", daemon=True).start()
+    # Bind the UI socket before launching the backend.
+    try:
+        start_ui()
+        ui_url = f"http://127.0.0.1:{UI_PORT}/"
+        ui_ready = wait_http(ui_url, 10)
+    except Exception:
+        logging.exception("UI server startup failed.")
+        ui_ready = False
+
     start_sidecar(token)
 
-    # The window opens once the UI and API are being served; the UI itself
-    # reports backend/Ollama status, so a slow start is visible to the user.
-    ui_ready = wait_port(UI_PORT, 15)
+
+    api_url = f"http://127.0.0.1:{API_PORT}/openapi.json"
+    api_ready = wait_http(api_url, 20)
+
     if not ui_ready:
-        logging.error("UI server did not come up; opening window anyway.")
-    api_ready = wait_port(API_PORT, 20)
+        logging.error("UI server failed HTTP readiness check.")
     if not api_ready:
-        logging.error("API sidecar did not come up; opening window anyway.")
+        logging.warning(
+            "Backend API is not ready. UI will open with backend offline."
+        )
 
     import webview
 
     try:
-        window = webview.create_window(
-            "AgentSys",
-            f"http://127.0.0.1:{UI_PORT}/?token={token}",
-            width=1180,
-            height=780,
-            min_size=(880, 560),
-            background_color="#0e1116",
-        )
+        if ui_ready:
+            window = webview.create_window(
+                "AgentSys",
+                f"http://127.0.0.1:{UI_PORT}/?token={token}",
+                width=1180,
+                height=780,
+                min_size=(880, 560),
+                background_color="#0e1116",
+            )
+        else:
+            error_html = """
+            <!doctype html>
+            <html>
+            <head>
+              <meta charset="utf-8">
+              <title>AgentSys startup error</title>
+              <style>
+                body {
+                  background: #0e1116; color: #e6edf3;
+                  font: 15px Segoe UI, sans-serif;
+                  padding: 48px; line-height: 1.6;
+                }
+                h2 { color: #ff7373; }
+                code { color: #8fc7ff; }
+              </style>
+            </head>
+            <body>
+              <h2>AgentSys could not start its user interface</h2>
+              <p>The local UI server did not return HTTP 200 within 60 seconds.</p>
+              <p>Expected address: <code>http://127.0.0.1:8176/</code></p>
+              <p>Check the application log at:</p>
+              <p><code>%LOCALAPPDATA%\\AgentSys\\prototype\\app.log</code></p>
+              <p>Close this window and restart AgentSys after resolving the issue.</p>
+            </body>
+            </html>
+            """
+            window = webview.create_window(
+                "AgentSys - Startup Error",
+                html=error_html,
+                width=900,
+                height=600,
+                min_size=(700, 450),
+                background_color="#0e1116",
+            )
         window.expose(select_folder)
         webview.start(gui="edgechromium")
     except Exception:
@@ -240,6 +384,7 @@ def main() -> None:
     finally:
         # Ask the sidecar to checkpoint WAL and exit, then kill any survivor
         # via the job object when this shell process exits.
+        stop_ui()
         stop_sidecar(token)
         close_job()
         # Watchdog: this line in app.log means the window loop returned and the
@@ -250,3 +395,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

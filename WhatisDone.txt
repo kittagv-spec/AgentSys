@@ -465,3 +465,12 @@ Phase 3.5/4/5 verification pass - 2026-11-15
 - Report discrepancies noted: (1) the Phase 4/5 report described this as "a Windows 10 workstation" - contradicted by the verified inventory (Windows 11 Pro, build 22621); treat that sentence as an error. (2) Sandbox feature state remains user-confirmed only (query needs elevation); no regression evidence fabricated - correct per report.
 - All Phase 3.5/4/5 work was uncommitted; committed in this pass. Schema now v6.
 
+0.1.6 release verification pass - 2026-11-15
+- User record: 0.1.6 is the validated installation/startup baseline (frozen packaging via scripts/build_frozen_release.ps1, WebView2 bootstrapper integration, centralized VERSION file, desktop UI lifecycle fix, Sandbox install + render + sidecar launch verified; host Tavily key detected).
+- VERIFIED: VERSION file = 0.1.6; package.json 0.1.6; dist has 0.1.0-0.1.6 setup.exe + zip (NO MSI after 0.1.1 - MSI path discontinued in the frozen-release pipeline). Preservation hashes recorded in PendingList section 3 for 0.1.5/0.1.6 (re-hashed this session).
+- Known-warning list CONFIRMED against source: (1) starlette testclient anyio BlockingPortal DeprecationWarning is real and third-party (harmless); (2) app/desktop/run.py line 366 had invalid escape \\A in the HTML error page (SyntaxWarning) - FIXED in source this pass (regular string, so \\\\ renders one backslash; output unchanged). py -W error::SyntaxWarning now compiles run.py clean. The fix is NOT in the 0.1.6 artifacts (baseline stays frozen per policy); it ships in the next rebuild.
+- pytest basetemp wedging RECURRED: the repo-local .pytest-tmp also became access-denied (undeletable, icacls unreadable without elevation). Root-cause suspect: a backup/watch process (backups/ appeared this session). pytest.ini basetemp moved to %TEMP%\\ag-pytest; plain pytest app/backend now = 102 passed (suite grew 98 -> 102 during the parallel session). Both wedged dirs need an elevated icacls /reset to reclaim.
+- Test claim reconciliation: user-reported suite counts (95 -> 98 -> 102) all confirmed at their respective points in time; 102/102 on Python 3.12 with the new basetemp.
+- Housekeeping: .build/ and backups/ gitignored (build scratch + manual backups; WebView2 bootstrapper is re-downloaded reproducibly by the build script).
+- Outstanding Sandbox acceptance items unchanged (user-gated): in-app Tavily search capture, Ollama model discovery in-Sandbox, clean shutdown/port release in final 0.1.6 acceptance test.
+

@@ -98,21 +98,37 @@ def _extract_csv(path: Path) -> Extracted:
         raw = path.read_text(encoding="utf-8-sig", errors="replace")
     except OSError as exc:
         raise ExtractError(f"cannot read {path}: {exc}") from exc
-    reader = csv.reader(io.StringIO(raw))
+
+    delimiter = "\t" if path.suffix.lower() == ".tsv" else ","
+
     try:
+        reader = csv.reader(io.StringIO(raw), delimiter=delimiter)
         rows = list(reader)
     except csv.Error as exc:
-        raise ExtractError(f"malformed CSV {path}: {exc}") from exc
-    if not rows:
-        return Extracted(title=path.stem, doc_kind="csv",
-                         extractor="csv", blocks=[])
-    header, *body = rows
-    lines = [",".join(header)]
-    for r in body:
-        lines.append(",".join(r))
-    return Extracted(title=path.stem, doc_kind="csv",
-                     extractor="csv", blocks=[Block("", "\n".join(lines))])
+        raise ExtractError(f"malformed CSV/TSV {path}: {exc}") from exc
 
+    if not rows:
+        return Extracted(
+            title=path.stem,
+            doc_kind="csv",
+            extractor="csv",
+            blocks=[],
+        )
+
+    output = io.StringIO(newline="")
+    writer = csv.writer(
+        output,
+        delimiter=delimiter,
+        lineterminator="\n",
+    )
+    writer.writerows(rows)
+
+    return Extracted(
+        title=path.stem,
+        doc_kind="csv",
+        extractor="csv",
+        blocks=[Block("", output.getvalue().rstrip("\n"))],
+    )
 
 def _extract_pdf(path: Path) -> Extracted:
     try:
@@ -209,54 +225,59 @@ def _token_estimate(text: str) -> int:
     return max(1, len(text) // CHARS_PER_TOKEN)
 
 
-def _overlap_tail(text: str, overlap_chars: int) -> str:
-    if overlap_chars <= 0 or len(text) <= overlap_chars:
-        return ""
-    return text[-overlap_chars:]
-
-
 def chunk(extracted: Extracted, *, chunk_tokens: int = CHUNK_TOKENS,
           overlap_tokens: int = CHUNK_OVERLAP_TOKENS) -> list[dict]:
-    """Split extracted blocks into overlapping, section-aware chunks.
+    """Split extracted blocks into overlapping, section-aware chunks."""
+    if chunk_tokens <= 0:
+        raise ValueError("chunk_tokens must be greater than zero")
+    if overlap_tokens < 0 or overlap_tokens >= chunk_tokens:
+        raise ValueError(
+            "overlap_tokens must be >= 0 and less than chunk_tokens"
+        )
 
-    Returns a list of dicts: ``{chunk_index, heading_path, text, token_count}``.
-    Chunks never cross a heading boundary; a long section is split on token
-    budget with ``overlap_tokens`` of carry-over from the previous piece.
-    """
     target_chars = chunk_tokens * CHARS_PER_TOKEN
     overlap_chars = overlap_tokens * CHARS_PER_TOKEN
     out: list[dict] = []
     index = 0
+
     for block in extracted.blocks:
         text = block.text.strip()
         if not text:
             continue
+
         heading = block.heading_path
         start = 0
-        carry = ""
+
         while start < len(text):
-            piece = (carry + text[start:]) if carry else text[start:]
+            piece = text[start:]
+
             if len(piece) <= target_chars:
-                out.append({
-                    "chunk_index": index,
-                    "heading_path": heading,
-                    "text": piece,
-                    "token_count": _token_estimate(piece),
-                })
-                index += 1
+                chunk_text = piece.strip()
+                if chunk_text:
+                    out.append({
+                        "chunk_index": index,
+                        "heading_path": heading,
+                        "text": chunk_text,
+                        "token_count": _token_estimate(chunk_text),
+                    })
+                    index += 1
                 break
-            # cut at a word boundary near target_chars
+
             cut = piece.rfind(" ", 0, target_chars)
             if cut <= 0:
                 cut = target_chars
-            out.append({
-                "chunk_index": index,
-                "heading_path": heading,
-                "text": piece[:cut].strip(),
-                "token_count": _token_estimate(piece[:cut]),
-            })
-            index += 1
-            tail = _overlap_tail(piece[:cut], overlap_chars)
-            carry = (tail + piece[cut:]) if tail else ""
-            start = start + max(1, cut - len(tail)) if tail else start + cut
+
+            chunk_text = piece[:cut].strip()
+            if chunk_text:
+                out.append({
+                    "chunk_index": index,
+                    "heading_path": heading,
+                    "text": chunk_text,
+                    "token_count": _token_estimate(chunk_text),
+                })
+                index += 1
+
+            # Advance in the original text while retaining overlap.
+            start += max(1, cut - overlap_chars)
+
     return out

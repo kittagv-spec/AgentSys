@@ -48,7 +48,7 @@ async def _lifespan(application: FastAPI):
         scheduler.stop()
 
 
-app = FastAPI(title="AgentSys", version="0.1.1", lifespan=_lifespan)
+app = FastAPI(title="AgentSys", version=os.environ.get("AGENTSYS_VERSION", "0.1.0-dev"), lifespan=_lifespan)
 
 logger = logging.getLogger("agentsys")
 if not logger.handlers:

@@ -1,0 +1,204 @@
+﻿# AgentSys - Completed Work Record
+
+Release: 0.1.6
+Date: 15 November 2026
+
+
+## 1. Application Architecture
+
+- Desktop: Python 3.12 with pywebview.
+- Backend: Python 3.13 with FastAPI and Uvicorn.
+- Frontend: 127.0.0.1:8176.
+- Backend API: 127.0.0.1:8175.
+- Backend packaged as a separate executable.
+- Desktop supervises backend through Windows Job Object.
+- Graceful shutdown through backend shutdown API.
+- WebView2 used for desktop rendering.
+- WebView2 Evergreen Bootstrapper included in installer.
+- No globally installed Python required.
+- User data under %LOCALAPPDATA%\AgentSys preserved during uninstall.
+
+Architecture decisions:
+- ADR-006: Python 3.13 backend, Python 3.12 desktop.
+- ADR-010: pywebview, supervised backend and graceful shutdown.
+- ADR-012: retain pywebview for V1; defer Tauri.
+
+## 2. Backend and Ingestion Corrections
+
+Fixed:
+- CSV quoted-field extraction.
+- TSV tab-delimiter handling.
+- Chunk overlap duplication.
+- Invalid chunk parameter validation.
+
+Added tests:
+- test_extract_csv_preserves_quoted_fields
+- test_extract_tsv_uses_tab_delimiter
+- test_chunk_overlap_is_correct
+- test_chunk_rejects_invalid_parameters
+
+Full backend test result: 102 passed, 1 warning.
+
+## 3. Desktop Startup Correction
+
+Updated app\desktop\run.py:
+
+- UI server binds before readiness testing.
+- serve_forever() runs in a dedicated daemon thread.
+- start_ui() no longer blocks the main thread.
+- Added stop_ui() for controlled shutdown.
+- UI server releases its socket during shutdown.
+- UI readiness checked during startup.
+
+Manual smoke test:
+- UI starts without blocking.
+- Port 8176 returns HTTP 200.
+- HTML received successfully.
+- Server stops and port is released.
+
+## 4. WebView2 Installer Correction
+
+- Identified missing WebView2 runtime in initial Sandbox testing.
+- Included official Microsoft Evergreen Bootstrapper.
+- Verified its Authenticode signature.
+- Installer checks for WebView2 runtime.
+- Installs runtime when required.
+- Verifies runtime after installation.
+- Shared runtime is preserved during uninstall.
+
+
+## 5. Centralised Version Management
+
+Single source of truth:
+
+D:\AgentSys\VERSION
+
+Current version: 0.1.6
+
+Changes:
+- Build script reads VERSION automatically.
+- Frontend package.json synchronised.
+- Frontend package-lock.json synchronised.
+- Desktop source mode reads root VERSION.
+- Frozen desktop reads release VERSION.txt.
+- Desktop passes AGENTSYS_VERSION to backend.
+- FastAPI obtains its version from AGENTSYS_VERSION.
+
+Verified:
+- Root VERSION: 0.1.6
+- package.json: 0.1.6
+- package-lock.json: 0.1.6
+- Desktop source version: 0.1.6
+
+## 6. Release 0.1.6 Build
+
+Frontend:
+- TypeScript compilation passed.
+- Vite production build passed.
+- 490 modules transformed.
+
+Backend:
+- 102 tests passed.
+- One non-fatal deprecation warning.
+
+Additional checks:
+- Python syntax checks passed.
+- PowerShell build script syntax passed.
+- Frozen release build completed.
+
+Release artifacts:
+
+| Artifact | Location |
+|---|---|
+| Release | D:\AgentSys\dist\AgentSys-0.1.6 |
+| ZIP | D:\AgentSys\dist\AgentSys-0.1.6-win-x64.zip |
+| Installer | D:\AgentSys\dist\AgentSys-0.1.6-setup.exe |
+
+Installer size: 32,685,700 bytes.
+ZIP size: 40,425,998 bytes.
+
+Desktop executable:
+D:\AgentSys\dist\AgentSys-0.1.6\app\desktop\AgentSysDesktop\AgentSysDesktop.exe
+
+Backend executable:
+D:\AgentSys\dist\AgentSys-0.1.6\app\backend\AgentSysBackend\AgentSysBackend.exe
+
+Previous 0.1.5 release preserved.
+
+
+## 7. Windows Sandbox Acceptance Test
+
+AgentSys 0.1.6 installed successfully.
+
+Verified:
+- Installer completed.
+- Desktop launched and rendered correctly.
+- Backend sidecar started.
+- Frontend returned HTTP 200.
+- Backend OpenAPI endpoint responded.
+- Backend version reported 0.1.6.
+
+Backend response:
+- Title: AgentSys
+- Version: 0.1.6
+
+Frontend response:
+- HTTP 200
+- HTML response: 596 bytes
+
+Process relationship:
+AgentSysDesktop.exe
+    └── AgentSysBackend.exe
+
+## 8. Tavily Web Search
+
+Existing Tavily integration retained.
+
+Backend implementation:
+app\backend\web_tools.py
+
+Environment locations searched:
+- %LOCALAPPDATA%\AgentSys\prototype\.env
+- D:\AgentSys\.env
+- D:\Keys\.env
+- %USERPROFILE%\.continue\.env
+
+Host-PC verification:
+- D:\Keys\.env exists.
+- TAVILY_API_KEY exists and has a value.
+- Backend get_env() successfully retrieved it.
+- Key length: 58 characters.
+- Secret value was not exposed.
+
+Windows Sandbox cannot automatically access the host PC's D:\Keys\.env.
+
+No new key or source modification required.
+
+## 9. Outstanding Tests
+
+1. Actual Tavily search from installed AgentSys on host PC.
+2. Ollama connectivity and model discovery.
+3. Chat response and streaming.
+4. Document ingestion and indexing.
+5. Knowledge-base retrieval and citations.
+6. Web search end-to-end operation.
+7. Final shutdown and port-release verification.
+
+## 10. Known Warnings
+
+- Starlette/httpx TestClient deprecation warning (third-party, non-fatal).
+- ~~Python SyntaxWarning in app\desktop\run.py (unescaped backslash in HTML error message)~~ — **Fixed in source 2026-11-15** (`%LOCALAPPDATA%\AgentSys...` now uses an escaped backslash; output unchanged; verified with `py -W error::SyntaxWarning`). The fix is **not** in the 0.1.6 artifacts — 0.1.6 stays frozen as baseline per section 11; the fix ships in the next rebuild.
+
+## 11. Baseline and Preservation
+
+Current baseline: AgentSys 0.1.6.
+
+- Preserve 0.1.5 and 0.1.6 release artifacts.
+- Do not rebuild without a specific correction or feature requirement.
+- Back up project files before modifications.
+- Continue using PowerShell for project operations and source changes.
+
+---
+
+End of completed-work record.
+
