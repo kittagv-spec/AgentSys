@@ -94,6 +94,89 @@ _MIGRATIONS: list[tuple[int, str]] = [
             ADD COLUMN adapter TEXT NOT NULL DEFAULT 'openai';
         """,
     ),
+    (
+        # Phase 3: bounded agent runtime journal (Architecture v1.3.2 §4.1/§4.4).
+        5,
+        """
+        CREATE TABLE IF NOT EXISTS runs (
+            id              TEXT PRIMARY KEY,
+            conversation_id TEXT,
+            model           TEXT,
+            goal            TEXT NOT NULL,
+            recipe          TEXT,
+            state           TEXT NOT NULL,
+            plan            TEXT,
+            reason          TEXT,
+            detail          TEXT,
+            started_at      REAL NOT NULL,
+            updated_at      REAL NOT NULL,
+            deadline_at     REAL,
+            finished_at     REAL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_runs_conversation
+            ON runs (conversation_id, started_at);
+        CREATE INDEX IF NOT EXISTS idx_runs_state
+            ON runs (state, started_at);
+
+        CREATE TABLE IF NOT EXISTS run_steps (
+            id              TEXT PRIMARY KEY,
+            run_id          TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+            step_index      INTEGER NOT NULL,
+            tool            TEXT NOT NULL,
+            tool_version    TEXT NOT NULL,
+            args            TEXT NOT NULL,
+            result          TEXT,
+            ok              INTEGER,
+            decision        TEXT NOT NULL,
+            error_class     TEXT,
+            approval_id     TEXT,
+            attempt         INTEGER NOT NULL DEFAULT 1,
+            duration_ms     INTEGER,
+            started_at      REAL NOT NULL,
+            finished_at     REAL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_run_steps_run
+            ON run_steps (run_id, step_index);
+
+        CREATE TABLE IF NOT EXISTS audit_events (
+            id              TEXT PRIMARY KEY,
+            correlation_id  TEXT NOT NULL,
+            run_id          TEXT,
+            step_id         TEXT,
+            type            TEXT NOT NULL,
+            ts              REAL NOT NULL,
+            ts_utc          TEXT NOT NULL,
+            redaction_level TEXT NOT NULL DEFAULT 'metadata',
+            payload         TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_audit_run
+            ON audit_events (run_id, ts);
+        CREATE INDEX IF NOT EXISTS idx_audit_correlation
+            ON audit_events (correlation_id, ts);
+
+        CREATE TABLE IF NOT EXISTS step_approvals (
+            id              TEXT PRIMARY KEY,
+            run_id          TEXT NOT NULL,
+            step_index      INTEGER NOT NULL,
+            tool            TEXT NOT NULL,
+            tool_version    TEXT NOT NULL,
+            args            TEXT NOT NULL,
+            payload_hash    TEXT NOT NULL,
+            nonce           TEXT NOT NULL,
+            created_at      REAL NOT NULL,
+            expires_at      REAL NOT NULL,
+            used_at         REAL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_step_approvals_run
+            ON step_approvals (run_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_step_approvals_active
+            ON step_approvals (used_at, expires_at);
+        """,
+    ),
 ]
 
 

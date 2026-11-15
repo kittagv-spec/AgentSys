@@ -1,4 +1,15 @@
-import type { ConversationSummary, Health, Message, ModelInfo } from "./types";
+import type {
+  AuditEvent,
+  ConversationSummary,
+  Health,
+  Message,
+  ModelInfo,
+  RunDetail,
+  RunRecord,
+  RuntimeApproval,
+  RuntimeRecipe,
+  RuntimeTool,
+} from "./types";
 
 /**
  * The UI is independent of the backend: it is served by its own static server
@@ -251,6 +262,61 @@ export const api = {
       body: JSON.stringify({ enabled }),
     }).then((r) =>
       jsonOrThrow<{ enabled: boolean; configured: boolean }>(r)),
+
+  // -- Phase 3: bounded agent runtime -------------------------------------
+
+  runtimeTools: (): Promise<{ tools: RuntimeTool[]; max_steps: number }> =>
+    apiFetch(`${API_BASE}/api/runtime/tools`).then((r) =>
+      jsonOrThrow<{ tools: RuntimeTool[]; max_steps: number }>(r)),
+
+  runtimeRecipes: (): Promise<{ recipes: RuntimeRecipe[] }> =>
+    apiFetch(`${API_BASE}/api/runtime/recipes`).then((r) =>
+      jsonOrThrow<{ recipes: RuntimeRecipe[] }>(r)),
+
+  createRun: (body: {
+    conversation_id?: string;
+    model?: string;
+    goal: string;
+    recipe?: string;
+    slots?: Record<string, unknown>;
+    steps?: Array<{ tool: string; args: Record<string, unknown> }>;
+    max_steps?: number;
+    deadline_s?: number;
+  }): Promise<{ run_id: string; plan: unknown; recipe: string | null }> =>
+    apiFetch(`${API_BASE}/api/runtime/runs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).then((r) =>
+      jsonOrThrow<{ run_id: string; plan: unknown; recipe: string | null }>(r)),
+
+  listRuns: (conversationId?: string): Promise<{ runs: RunRecord[] }> =>
+    apiFetch(
+      `${API_BASE}/api/runtime/runs${conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : ""}`,
+    ).then((r) => jsonOrThrow<{ runs: RunRecord[] }>(r)),
+
+  getRun: (runId: string): Promise<RunDetail> =>
+    apiFetch(`${API_BASE}/api/runtime/runs/${runId}`).then((r) =>
+      jsonOrThrow<RunDetail>(r)),
+
+  cancelRun: (runId: string): Promise<{ ok: boolean; state: string }> =>
+    apiFetch(`${API_BASE}/api/runtime/runs/${runId}/cancel`, {
+      method: "POST",
+    }).then((r) => jsonOrThrow<{ ok: boolean; state: string }>(r)),
+
+  listApprovals: (runId?: string): Promise<{ approvals: RuntimeApproval[] }> =>
+    apiFetch(
+      `${API_BASE}/api/runtime/approvals${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`,
+    ).then((r) => jsonOrThrow<{ approvals: RuntimeApproval[] }>(r)),
+
+  runtimeAudit: (runId?: string): Promise<{ events: AuditEvent[] }> =>
+    apiFetch(
+      `${API_BASE}/api/runtime/audit${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`,
+    ).then((r) => jsonOrThrow<{ events: AuditEvent[] }>(r)),
+
+  recoverRuns: (): Promise<{ recovered: Array<{ run_id: string; action: string; state: string }> }> =>
+    apiFetch(`${API_BASE}/api/runtime/recover`, { method: "POST" }).then((r) =>
+      jsonOrThrow<{ recovered: Array<{ run_id: string; action: string; state: string }> }>(r)),
 
   /** Open a native folder picker dialog (desktop app only). Returns chosen path or null. */
   selectFolder: (): Promise<string | null> =>

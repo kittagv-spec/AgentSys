@@ -438,6 +438,13 @@ Phase 2 runtime validation — 2026-11-15 (verification pass)
 - Git housekeeping: Phase 1 Stage A-D, Phase 1 exit, installers, CI, and the Phase 2 implementation were all still uncommitted (last commit was Steps 27-28, be7626e). Committed in this pass (see git log); trackers updated. PendingList.md and this file refreshed to reflect runtime-validated Phase 2 status.
 - Remaining deferred gates unchanged: clean-machine regression (needs Windows Sandbox elevation or clean Win11 VM), live OpenAI/Anthropic captures (no funded key), Gemini 3.8 revalidation (invalid/revoked keys), code signing + SmartScreen (no certificate). Phases 3-10 next per Execution Plan v1.3.2.
 
-User ownership note — 2026-11-15
+User ownership note - 2026-11-15
 - Per user instruction: funding the OpenAI key, importing an Anthropic key, fixing the Gemini key's API restriction, and revalidating gemini-3.8-flash will be done BY THE USER, and only after all remaining phases (3-10) are complete. These are skipped for all agent work until then; do not retry them.
+
+Phase 3 verification pass - 2026-11-15
+- Phase 3 (Bounded agent runtime) claimed complete and now VERIFIED in this pass. All claimed artifacts exist: run_state.py, run_store.py, contracts.py, tool_registry.py, policy.py, approvals.py, planner.py, run_manager.py, runtime_service.py, /api/runtime/* endpoints in main.py (tools, recipes, runs create/list/detail, execute SSE, cancel, approvals list/approve/deny), components/ActivityTimeline.tsx, docs/phase0/phase3-exit.md.
+- Spot-checked the structural claims: RunState enum with TERMINAL/RESUMABLE states and TransitionError on illegal edges; store migration v5 tables runs/run_steps/audit_events/step_approvals with indexes; policy.py fixed-order deterministic engine; approvals.py payload_hash (normalized tool+version+args, sha256), nonce (secrets.token_hex), expiry, one-time atomic consume.
+- Tests re-run independently: test_phase3.py + test_smoke.py = 65/65 pass on Python 3.12 AND 3.13; frontend npm run build passes; scripts/verify_cloud_traffic.py passes (replay 0 requests, unchanged ADR-009 behavior).
+- phase3-exit.md exit criteria all evidenced; deferred items recorded there are accurate: model-as-planner wiring (natural-language runs) is the Phase 3.5/4 bridge; document recipes stubbed to echo until Phase 4/5 tools exist; tools.py read-only file tools not yet wrapped as Phase 3 contracts.
+- PendingList.md updated by the Phase 3 session (accurate); removed the leftover duplicate generic Phase 3 roadmap row. Phase 3 work was entirely uncommitted; committed in this pass. Phases 4-10 not started.
 

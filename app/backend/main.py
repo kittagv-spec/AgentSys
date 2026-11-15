@@ -153,6 +153,46 @@ gemini_adapter = init_gemini_adapter()
 logger.info("AgentSys API starting (schema v%s, token configured=%s)",
             store.schema_version, bool(os.environ.get("AGENTSYS_API_TOKEN")))
 
+# -- Phase 3: bounded agent runtime (run manager, journal, policy, approvals) --
+from run_store import RunStore  # noqa: E402
+from runtime_service import RuntimeService  # noqa: E402
+from planner import Plan, PlanError, PlanStep  # noqa: E402
+from run_manager import (Budgets, CancellationToken, RunCancelled,  # noqa: E402
+                         default_runner)
+from run_state import RunState, TERMINAL_STATES, RunStateMachine  # noqa: E402
+from approvals import ApprovalError  # noqa: E402
+from contracts import validate_arguments  # noqa: E402
+import tool_registry  # noqa: E402
+import tools as file_tools  # noqa: E402
+
+run_store = RunStore(store)
+# Cancellation tokens for in-process runs (single-user desktop app).
+_run_tokens: dict[str, CancellationToken] = {}
+
+
+def _path_scope_ok(contract, args: dict[str, Any]) -> bool:
+    """A path-scoped tool must resolve inside the approved read scope."""
+    path = args.get("path")
+    if not isinstance(path, str) or not path.strip():
+        return False
+    try:
+        file_tools._resolve_in_scope(path)
+        return True
+    except file_tools.ToolError:
+        return False
+
+
+def _switch_on(key: str | None) -> bool:
+    if key is None:
+        return True
+    if key == "web":
+        return web_enabled
+    return store.get_switch(key, False)
+
+
+runtime = RuntimeService(run_store, correlation_id="api",
+                         path_scope_ok=_path_scope_ok, switch_on=_switch_on)
+
 
 def _chat_options() -> dict[str, Any]:
     keep_alive = store.get_setting("ollama_keep_alive", "30m") or "30m"
@@ -1164,6 +1204,204 @@ async def agent(body: AgentIn) -> StreamingResponse:
     return StreamingResponse(stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache",
                                       "X-Accel-Buffering": "no"})
+
+
+# -- Phase 3: bounded agent runtime API -----------------------------------------
+#
+# These endpoints drive the durable run journal (runs, steps, approvals, audit).
+# They never call a model: the model path proposes steps and this layer decides,
+# validates, bounds and records them (ADR-004). The streaming endpoint executes a
+# planned run and emits the same envelope the UI already consumes.
+
+class RunCreateIn(BaseModel):
+    conversation_id: str | None = None
+    model: str | None = None
+    goal: str = Field(min_length=1, max_length=4000)
+    recipe: str | None = None
+    slots: dict[str, Any] = Field(default_factory=dict)
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+    max_steps: int | None = None
+    deadline_s: float | None = None
+
+
+class ApprovalIn(BaseModel):
+    run_id: str
+    approval_id: str
+
+
+class DecisionIn(BaseModel):
+    run_id: str
+    approval_id: str
+    reason: str = "denied by user"
+
+
+def _budgets_from(body: "RunCreateIn") -> Budgets:
+    return Budgets(
+        max_steps=body.max_steps if body.max_steps is not None else Budgets.max_steps,
+        deadline_s=(body.deadline_s if body.deadline_s is not None
+                    else Budgets.deadline_s),
+    ).clamp()
+
+
+def _resolve_plan(body: "RunCreateIn") -> Plan:
+    """Recipe, explicit steps or free-form model steps -> a validated Plan."""
+    if body.recipe:
+        plan, _name = runtime.plan_from_recipe(body.recipe, body.slots)
+        return plan
+    if body.steps:
+        return Plan(steps=[PlanStep(**s) for s in body.steps])
+    plan, _recipe = runtime.plan_from_goal(body.goal, body.steps or None)
+    return plan
+
+
+@app.get("/api/runtime/tools")
+async def runtime_tools() -> dict[str, Any]:
+    """Offered tools plus their risk tiers (transparency endpoint)."""
+    return {"tools": runtime.offered_tools(),
+            "max_steps": runtime._budgets.max_steps}
+
+
+@app.get("/api/runtime/recipes")
+async def runtime_recipes() -> dict[str, Any]:
+    reg = runtime._recipes()
+    return {"recipes": [{"name": r.name, "description": r.description,
+                         "slots": r.slots} for r in reg.all()]}
+
+
+@app.post("/api/runtime/runs")
+async def create_run(body: RunCreateIn) -> dict[str, Any]:
+    """Create a planned run without executing it (inspectable plan)."""
+    try:
+        plan = _resolve_plan(body)
+    except (PlanError, ApprovalError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    budgets = _budgets_from(body)
+    run_id, token = runtime.start_run(
+        conversation_id=body.conversation_id, model=body.model, goal=body.goal,
+        plan=plan, budgets=budgets)
+    return {"run_id": run_id, "plan": plan.model_dump(),
+            "recipe": plan.recipe, "budgets": budgets.__dict__}
+
+
+@app.post("/api/runtime/runs/{run_id}/execute")
+async def execute_run(run_id: str, body: RunCreateIn) -> StreamingResponse:
+    """Execute a planned run, streaming state, step and approval events."""
+    run = run_store.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    try:
+        plan = _resolve_plan(body)
+    except (PlanError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    async def stream() -> AsyncIterator[str]:
+        token = CancellationToken()
+        _run_tokens[run_id] = token
+        yield sse({"type": "run.start", "run_id": run_id})
+        manager = runtime.manager()
+        try:
+            state, outcomes = await asyncio.to_thread(
+                manager.execute_plan, run_id, plan, default_runner, token)
+        except RunCancelled:
+            state = RunState.CANCELLED
+            outcomes = []
+        for outcome in outcomes:
+            yield sse({"type": "step", "tool": outcome.tool, "ok": outcome.ok,
+                       "decision": outcome.decision.value,
+                       "error_class": (outcome.error_class.value
+                                       if outcome.error_class else None),
+                       "approval_id": outcome.approval_id,
+                       "duration_ms": outcome.duration_ms,
+                       "summary": outcome.result[:400]})
+        yield sse({"type": "run.state", "state": state.value})
+        yield sse({"type": "run.done", "run_id": run_id, "state": state.value})
+        _run_tokens.pop(run_id, None)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
+@app.get("/api/runtime/runs")
+async def list_runs(conversation_id: str | None = None,
+                    limit: int = 50) -> dict[str, Any]:
+    return {"runs": run_store.list_runs(conversation_id, limit)}
+
+
+@app.get("/api/runtime/runs/{run_id}")
+async def get_run(run_id: str) -> dict[str, Any]:
+    detail = runtime.run_detail(run_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    return detail
+
+
+@app.post("/api/runtime/runs/{run_id}/cancel")
+async def cancel_run(run_id: str) -> dict[str, Any]:
+    run = run_store.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+    token = _run_tokens.get(run_id) or CancellationToken()
+    state = runtime.cancel(run_id, token)
+    return {"ok": True, "state": state.value}
+
+
+@app.get("/api/runtime/approvals")
+async def list_approvals(run_id: str | None = None,
+                         limit: int = 50) -> dict[str, Any]:
+    return {"approvals": runtime.approvals.list_pending(run_id, limit)}
+
+
+@app.post("/api/runtime/approvals/{approval_id}/approve")
+async def approve_step(approval_id: str, body: ApprovalIn) -> StreamingResponse:
+    """Consume one approval and execute exactly the approved step."""
+    detail = run_store.get_run(body.run_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Run not found.")
+
+    async def stream() -> AsyncIterator[str]:
+        token = CancellationToken()
+        _run_tokens[body.run_id] = token
+        yield sse({"type": "run.start", "run_id": body.run_id})
+        try:
+            state, outcome = await asyncio.to_thread(
+                runtime.approve_and_resume, body.run_id, approval_id, token)
+        except ApprovalError as exc:
+            yield sse({"type": "error", "detail": str(exc)})
+            _run_tokens.pop(body.run_id, None)
+            return
+        yield sse({"type": "step", "tool": outcome.tool, "ok": outcome.ok,
+                   "decision": outcome.decision.value,
+                   "error_class": (outcome.error_class.value
+                                   if outcome.error_class else None),
+                   "summary": outcome.result[:400]})
+        yield sse({"type": "run.state", "state": state.value})
+        yield sse({"type": "run.done", "run_id": body.run_id,
+                   "state": state.value})
+        _run_tokens.pop(body.run_id, None)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/runtime/approvals/{approval_id}/deny")
+async def deny_step(approval_id: str, body: DecisionIn) -> dict[str, Any]:
+    state = runtime.deny(body.run_id, approval_id, reason=body.reason)
+    return {"ok": True, "state": state.value}
+
+
+@app.get("/api/runtime/audit")
+async def runtime_audit(run_id: str | None = None,
+                        correlation_id: str | None = None,
+                        limit: int = 200) -> dict[str, Any]:
+    return {"events": run_store.list_audit(run_id, correlation_id, limit)}
+
+
+@app.post("/api/runtime/recover")
+async def runtime_recover() -> dict[str, Any]:
+    """Apply crash-recovery rules to runs left mid-flight (Architecture §4.4)."""
+    return {"recovered": runtime.recover()}
 
 
 def main() -> None:  # pragma: no cover - convenience launcher

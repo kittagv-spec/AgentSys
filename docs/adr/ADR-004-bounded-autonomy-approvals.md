@@ -20,3 +20,5 @@ Read-only tools auto-execute as before — no UI change needed for the common ca
 
 ## Validation / follow-up
 Security regression and policy property tests are required before Phase 1 expands the tool set. The backend enforces rule (4): non-read-only, non-web tool proposals are denied without execution. Test the denial path in Phase 1 alongside the approval-chip implementation.
+
+**Phase 3 evolution (2026-11-15):** the runtime now enforces this ADR as code, not prompt. A deterministic policy engine (`app/backend/policy.py`) decides allow / deny / require-approval from the tool contract, feature switch, path scope, risk tier and run budgets; a 500-case property test asserts no proposal is ever allowed outside policy. Payload-bound one-time approvals with a nonce and expiry (`app/backend/approvals.py`) gate every elevated / controlled-write tool, and the run state machine (`app/run_state.py`) refuses any step that did not pass through `Awaiting policy`. The approval-chip UI is now delivered as the activity timeline + approval flow (`/api/runtime/*`, `components/ActivityTimeline.tsx`). See `docs/phase0/phase3-exit.md`.

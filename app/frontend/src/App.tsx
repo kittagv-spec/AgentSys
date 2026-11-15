@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, API_BASE, getToken } from "./api";
-import type { ConversationSummary, Message, ModelInfo, ToolStep } from "./types";
+import type { ConversationSummary, Message, ModelInfo, RunDetail, ToolStep } from "./types";
 import { Sidebar } from "./components/Sidebar";
 import { Composer } from "./components/Composer";
 import { MessageList } from "./components/MessageList";
+import { ActivityTimeline } from "./components/ActivityTimeline";
 
 /** Prefer the ADR-003 interim selection, else the first installed local model. */
 function defaultModel(models: ModelInfo[]): ModelInfo | null {
@@ -506,6 +507,47 @@ export default function App() {
   }>>([]);
   const [approvalsError, setApprovalsError] = useState<string | null>(null);
 
+  // -- runtime activity timeline (Phase 3) --------------------------------
+  const [runtimeOpen, setRuntimeOpen] = useState(false);
+  const [runtimeDetail, setRuntimeDetail] = useState<RunDetail | null>(null);
+  const [runtimeBusy, setRuntimeBusy] = useState(false);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  const [runtimeRuns, setRuntimeRuns] = useState<Array<{ id: string; goal: string; state: string; started_at: number }>>([]);
+
+  const refreshRuns = useCallback(() => {
+    api.listRuns().then((r) => setRuntimeRuns(r.runs)).catch(() => undefined);
+  }, []);
+
+  const openRuntime = useCallback(() => {
+    setRuntimeError(null);
+    refreshRuns();
+    setRuntimeOpen(true);
+  }, [refreshRuns]);
+
+  const refreshRunDetail = useCallback((runId: string) => {
+    setRuntimeBusy(true);
+    api.getRun(runId)
+      .then((d) => { setRuntimeDetail(d); setRuntimeError(null); })
+      .catch((e) => setRuntimeError(String((e as Error)?.message ?? e)))
+      .finally(() => setRuntimeBusy(false));
+  }, []);
+
+  const cancelRun = useCallback((runId: string) => {
+    setRuntimeBusy(true);
+    api.cancelRun(runId)
+      .then(() => refreshRunDetail(runId))
+      .catch((e) => setRuntimeError(String((e as Error)?.message ?? e)))
+      .finally(() => setRuntimeBusy(false));
+  }, [refreshRunDetail]);
+
+  const recoverRuns = useCallback(() => {
+    setRuntimeBusy(true);
+    api.recoverRuns()
+      .then(() => { refreshRuns(); if (runtimeDetail) refreshRunDetail(runtimeDetail.run.id); })
+      .catch((e) => setRuntimeError(String((e as Error)?.message ?? e)))
+      .finally(() => setRuntimeBusy(false));
+  }, [refreshRuns, refreshRunDetail, runtimeDetail]);
+
   useEffect(() => {
     if (!settingsOpen) return;
     api.listCloudApprovals(20)
@@ -656,6 +698,9 @@ export default function App() {
           </button>
           <button type="button" className="scope-btn" onClick={() => setRemindersOpen(true)} title="Reminders">
             Reminders
+          </button>
+          <button type="button" className="scope-btn" onClick={openRuntime} title="Run activity timeline">
+            Runtime
           </button>
           <button type="button" className="scope-btn" onClick={() => setSettingsOpen(true)} title="Settings">
             ⚙ Settings
@@ -832,6 +877,45 @@ export default function App() {
               </div>
             </div>
           </div>
+        )}
+        {runtimeOpen && !runtimeDetail && (
+          <div className="modal-overlay" onClick={() => setRuntimeOpen(false)}>
+            <div className="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Runtime runs">
+              <div className="modal-head">
+                <h2>Agent runs</h2>
+                <button type="button" className="modal-close" onClick={() => setRuntimeOpen(false)} aria-label="Close">×</button>
+              </div>
+              <div className="modal-body">
+                <p className="modal-sub">Durable run journal (Architecture v1.3.2 §4). Every state change and tool call is recorded.</p>
+                {runtimeError && <div className="modal-error">⚠ {runtimeError}</div>}
+                <ul className="runtime-run-list">
+                  {runtimeRuns.length === 0 && <li className="runtime-empty">No runs yet.</li>}
+                  {runtimeRuns.map((r) => (
+                    <li key={r.id}>
+                      <button type="button" className="runtime-run-link" onClick={() => refreshRunDetail(r.id)}>
+                        <span className={`tl-state ${r.state}`}>{r.state}</span>
+                        <span className="runtime-run-goal">{r.goal.length > 80 ? `${r.goal.slice(0, 80)}…` : r.goal}</span>
+                        <span className="runtime-run-time">{new Date(r.started_at * 1000).toLocaleTimeString()}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <div className="modal-actions">
+                  <button type="button" className="btn ghost" onClick={recoverRuns} disabled={runtimeBusy}>Recover stuck runs</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+        {runtimeOpen && runtimeDetail && (
+          <ActivityTimeline
+            detail={runtimeDetail}
+            busy={runtimeBusy}
+            onClose={() => { setRuntimeOpen(false); setRuntimeDetail(null); }}
+            onCancel={cancelRun}
+            onRecover={recoverRuns}
+            onRefresh={refreshRunDetail}
+          />
         )}
         {settingsOpen && (
           <div className="modal-overlay" onClick={() => setSettingsOpen(false)}>
