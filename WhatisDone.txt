@@ -474,3 +474,6 @@ Phase 3.5/4/5 verification pass - 2026-11-15
 - Housekeeping: .build/ and backups/ gitignored (build scratch + manual backups; WebView2 bootstrapper is re-downloaded reproducibly by the build script).
 - Outstanding Sandbox acceptance items unchanged (user-gated): in-app Tavily search capture, Ollama model discovery in-Sandbox, clean shutdown/port release in final 0.1.6 acceptance test.
 
+Final Sandbox acceptance complete - 2026-11-15
+- User ran the final 0.1.6 clean-shutdown test in Windows Sandbox: closed via desktop window X; AgentSysDesktop AND AgentSysBackend terminated; ports 8175/8176 released (both checks empty). PASS on all four criteria. This completes the 0.1.6 Sandbox acceptance series: install, startup, rendering, backend version, sidecar launch, clean shutdown + port release. Job Object supervision and the graceful-shutdown API are verified in the packaged build. Recorded in DoneNow.md section 9. Remaining before "host functional acceptance": DoneNow section 9 items 1-6 (Tavily search, Ollama discovery, chat/streaming, ingestion/indexing, retrieval/citations, web e2e) plus Sandbox upgrade/uninstall passes.
+

@@ -182,7 +182,7 @@ No new key or source modification required.
 4. Document ingestion and indexing.
 5. Knowledge-base retrieval and citations.
 6. Web search end-to-end operation.
-7. Final shutdown and port-release verification.
+7. ~~Final shutdown and port-release verification~~ — **DONE 2026-11-15 (Windows Sandbox):** desktop closed via window X; AgentSysDesktop and AgentSysBackend terminated, ports 8175 and 8176 released (process + port checks empty). Job Object kill-on-close and graceful-shutdown API verified in the packaged build.
 
 ## 10. Known Warnings
 
@@ -201,4 +201,30 @@ Current baseline: AgentSys 0.1.6.
 ---
 
 End of completed-work record.
+
+
+## 12. Final 0.1.6 Sandbox Acceptance — Clean Shutdown
+
+Final shutdown test completed successfully on 15 November 2026.
+
+Test procedure:
+- Started AgentSys 0.1.6 in Windows Sandbox.
+- Confirmed desktop and backend processes were running.
+- Closed AgentSys using the desktop window X button.
+- Checked remaining processes and listening ports.
+
+Results:
+
+| Criterion | Result |
+|---|---|
+| AgentSysDesktop terminated | PASS |
+| AgentSysBackend terminated | PASS |
+| Port 8175 released | PASS |
+| Port 8176 released | PASS |
+
+Both process checks and port checks returned empty results after shutdown.
+
+**Conclusion:** Desktop shutdown correctly terminates the backend sidecar and releases both application ports.
+
+Final 0.1.6 Sandbox installation, startup, rendering, backend version and clean-shutdown acceptance tests are complete.
 
