@@ -448,3 +448,12 @@ Phase 3 verification pass - 2026-11-15
 - phase3-exit.md exit criteria all evidenced; deferred items recorded there are accurate: model-as-planner wiring (natural-language runs) is the Phase 3.5/4 bridge; document recipes stubbed to echo until Phase 4/5 tools exist; tools.py read-only file tools not yet wrapped as Phase 3 contracts.
 - PendingList.md updated by the Phase 3 session (accurate); removed the leftover duplicate generic Phase 3 roadmap row. Phase 3 work was entirely uncommitted; committed in this pass. Phases 4-10 not started.
 
+Status-report verification pass - 2026-11-15 (user's work-completed report)
+- Hardware claims VERIFIED against files/agentsys_hw.txt: i7-4790S, 2x8 GB DDR3-1600 in channels A/B (dual-channel), 477 GB usable SATA SSD, build 22621, custom power plan "My Custom Plan 1" recorded. files/hw_inventory.ps1 exists.
+- Benchmark claims VERIFIED against files/bench_results.jsonl: qwen3.5:2b-unsloth 14.33 tok/s (think off; 7.7 think-on, tool 90%/80%), phi4-mini:4b 7.96/7.86 with 100% JSON+tool, gemma3:4b tool 90%, qwen3.5:4b one run 0% JSON/tool (invalid). bench.py exists in files/. Report's "initial results, not final selection" caveat is correct; ADR-003 closed with waivers.
+- Installer VERIFIED: dist/AgentSys-0.1.1-setup.exe rebuilt 2026-11-14 22:29:55, hash matches PendingList §3. CORRECTION: file size is 205,351 bytes, NOT 205,334 as the report stated (report text corrected here; artifact unchanged).
+- Code-signing prep VERIFIED: signtool.exe present at C:\Program Files (x86)\Windows Kits\10\bin\10.0.28000.0\x64\signtool.exe. No certificate; unsigned/internal-only stance stands (PendingList §2.4).
+- Windows Sandbox: feature-state query needs elevation in this environment; ENABLED + launched state is USER-CONFIRMED (fresh Win11 desktop seen). Recorded as such, not independently verified.
+- Produced the report's recommended artifacts: docs/feature-inventory.md (source-based: implemented / partial / untested / planned, grounded in this session's verification) and docs/phase0/clean-machine-regression.md (Sandbox checklist covering the 8-step sequence with expected results, graceful-degradation checks for no-Ollama environment, and evidence-capture instructions).
+- Note: the regression steps must be executed INSIDE Windows Sandbox (host tooling cannot reach the Sandbox VM). Agent side can: rebuild artifacts, verify hashes, pre-flight checks, and triage logged issues afterward.
+
