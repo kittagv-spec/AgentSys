@@ -228,3 +228,43 @@ Both process checks and port checks returned empty results after shutdown.
 
 Final 0.1.6 Sandbox installation, startup, rendering, backend version and clean-shutdown acceptance tests are complete.
 
+
+## 13. Windows Sandbox — In-Place Upgrade Test
+
+**Date:** 15 November 2026  
+**Upgrade:** AgentSys 0.1.5 → AgentSys 0.1.6  
+**Environment:** Windows Sandbox
+
+Result: PASS
+
+- AgentSys 0.1.5 used as the starting installation.
+- AgentSys 0.1.6 installed over the existing installation.
+- Upgrade completed successfully.
+- AgentSys 0.1.6 launched and worked correctly after upgrading.
+
+**Outstanding:** Silent uninstall and verification that user data under `%LOCALAPPDATA%\AgentSys` is preserved.
+
+
+### Silent Uninstall Test
+
+Result: PASS — uninstall executed silently in Windows Sandbox.
+
+**User-data preservation:** Awaiting confirmation.
+
+
+### Silent Uninstall — Windows Sandbox
+
+Result: PASS — silent uninstall executed successfully.
+
+### User-data Preservation
+
+Status: **Verified by source inspection 2026-11-15; one seeded-data Sandbox pass remains for runtime proof.**
+
+- Source verification: the 0.1.6 uninstaller is built from `installer\AgentSys.nsi` (the frozen pipeline's only NSIS script). Its uninstall section removes only the desktop/Start Menu shortcuts, the HKCU ARP key, and `$INSTDIR` (`$LOCALAPPDATA\Programs\AgentSys`). It **never references the data root `%LOCALAPPDATA%\AgentSys`** — preservation is by construction, consistent with the 0.1.1 host uninstall test where `%LOCALAPPDATA%\AgentSys\prototype` data was preserved.
+- To close the runtime proof, Ollama is NOT required — user data can be seeded offline:
+  1. Install 0.1.6, launch, dismiss the first-run wizard.
+  2. Send any chat message (Ollama offline → the error/partial assistant message is still persisted by design).
+  3. Create a reminder (works fully offline).
+  4. Run silent uninstall.
+  5. Verify `%LOCALAPPDATA%\AgentSys\prototype\agentsys.db` still exists, then reinstall and confirm the conversation + reminder reappear in the UI.
+
