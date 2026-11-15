@@ -13,6 +13,8 @@
 
 ## 2. Deferred by user / external (not blocking local Phase 1 code work now)
 
+> **Owner note (2026-11-15):** Items 2.1–2.3 will be performed **by the user personally, only after all remaining phases (3–10) are complete**. Do not attempt these in any agent session; they are intentionally out of scope until the user takes them up.
+
 | # | Item | Status | Blocker | Notes |
 |---|------|--------|---------|-------|
 | 2.1 | Gemini 3.8 Flash live validation | ⏸ Skipped (for now) | Network/latency in this environment; user skipped | `gemini-3.8-flash` listed for generateContent but timed out here (60–90s). Defaults prefer proven fallback `gemini-3-flash-preview`; Gemini read timeout configurable via `AGENTSYS_GEMINI_READ_TIMEOUT` (default 120s). Retry `python scripts\verify_gemini_live.py` or in-app approved call on responsive network; capture audited `used` success. |

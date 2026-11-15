@@ -438,3 +438,6 @@ Phase 2 runtime validation — 2026-11-15 (verification pass)
 - Git housekeeping: Phase 1 Stage A-D, Phase 1 exit, installers, CI, and the Phase 2 implementation were all still uncommitted (last commit was Steps 27-28, be7626e). Committed in this pass (see git log); trackers updated. PendingList.md and this file refreshed to reflect runtime-validated Phase 2 status.
 - Remaining deferred gates unchanged: clean-machine regression (needs Windows Sandbox elevation or clean Win11 VM), live OpenAI/Anthropic captures (no funded key), Gemini 3.8 revalidation (invalid/revoked keys), code signing + SmartScreen (no certificate). Phases 3-10 next per Execution Plan v1.3.2.
 
+User ownership note — 2026-11-15
+- Per user instruction: funding the OpenAI key, importing an Anthropic key, fixing the Gemini key's API restriction, and revalidating gemini-3.8-flash will be done BY THE USER, and only after all remaining phases (3-10) are complete. These are skipped for all agent work until then; do not retry them.
+
