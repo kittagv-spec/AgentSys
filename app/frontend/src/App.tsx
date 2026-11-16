@@ -585,7 +585,78 @@ export default function App() {
     api.listCloudApprovals(20)
       .then((r) => { setApprovals(r.approvals); setApprovalsError(null); })
       .catch((e) => setApprovalsError(String(e.message ?? e)));
+    // Phase 9: key facility + router policy + market status load with Settings.
+    api.listKeys()
+      .then((r) => { setKeyTargets(r.targets); setKeysError(null); })
+      .catch((e) => setKeysError(String(e.message ?? e)));
+    api.routerStatus()
+      .then((r) => {
+        setRouterPolicy(r.policy);
+        setRouterUsage(r.usage);
+        setRouterError(null);
+      })
+      .catch((e) => setRouterError(String(e.message ?? e)));
+    api.marketStatus()
+      .then((m) => setMarketStatus(m))
+      .catch(() => setMarketStatus(null));
   }, [settingsOpen]);
+
+  // -- Phase 9: cloud keys, router policy, market status -------------------
+  const [keyTargets, setKeyTargets] = useState<Array<{
+    adapter: string; credential_target: string; configured: boolean;
+  }>>([]);
+  const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
+  const [keyBusy, setKeyBusy] = useState<string | null>(null);
+  const [keysError, setKeysError] = useState<string | null>(null);
+  const [keySavedNote, setKeySavedNote] = useState<string | null>(null);
+  const [routerPolicy, setRouterPolicy] = useState<{
+    cloud_enabled: boolean; cloud_target_pct: number; monthly_budget_usd: number;
+  } | null>(null);
+  const [routerUsage, setRouterUsage] = useState<{
+    requests: number; cloud_requests: number; cost_usd_estimate: number;
+  } | null>(null);
+  const [routerError, setRouterError] = useState<string | null>(null);
+  const [routerSaved, setRouterSaved] = useState(false);
+  const [marketStatus, setMarketStatus] = useState<{
+    configured: boolean; message: string; open_items: string[]; note: string;
+  } | null>(null);
+
+  const saveKey = useCallback((adapter: string) => {
+    const value = (keyDrafts[adapter] ?? "").trim();
+    if (value.length < 8) return;
+    setKeyBusy(adapter);
+    setKeysError(null);
+    api.storeKey(adapter, value)
+      .then(() => {
+        setKeyDrafts((d) => ({ ...d, [adapter]: "" }));
+        setKeySavedNote(`${adapter} key stored in Windows Credential Manager`);
+        setTimeout(() => setKeySavedNote(null), 2500);
+        return api.listKeys().then((r) => setKeyTargets(r.targets));
+      })
+      .catch((e) => setKeysError(String(e.message ?? e)))
+      .finally(() => setKeyBusy(null));
+  }, [keyDrafts]);
+
+  const removeKey = useCallback((adapter: string) => {
+    setKeyBusy(adapter);
+    setKeysError(null);
+    api.deleteKey(adapter)
+      .then(() => api.listKeys().then((r) => setKeyTargets(r.targets)))
+      .catch((e) => setKeysError(String(e.message ?? e)))
+      .finally(() => setKeyBusy(null));
+  }, []);
+
+  const saveRouterPolicy = useCallback(() => {
+    if (!routerPolicy) return;
+    setRouterError(null);
+    api.setRouterPolicy({
+      cloud_enabled: routerPolicy.cloud_enabled,
+      cloud_target_pct: routerPolicy.cloud_target_pct,
+      cloud_monthly_budget_usd: routerPolicy.monthly_budget_usd,
+    })
+      .then(() => { setRouterSaved(true); setTimeout(() => setRouterSaved(false), 1200); })
+      .catch((e) => setRouterError(String(e.message ?? e)));
+  }, [routerPolicy]);
 
   const openScope = useCallback(() => {
     setScopeError(null);
@@ -1101,7 +1172,7 @@ export default function App() {
                 <button type="button" className="modal-close" onClick={() => setSettingsOpen(false)} aria-label="Close">×</button>
               </div>
               <div className="modal-body">
-                <p className="modal-sub">Local API, Ollama chat defaults, and cloud-approval audit. No secrets are shown or sent to cloud from this panel.</p>
+                <p className="modal-sub">Local API, Ollama chat defaults, cloud keys, routing, and cloud-approval audit. No secrets are shown or sent to cloud from this panel.</p>
                 <div className="settings-row"><span>API URL</span><code>{API_BASE}</code></div>
                 <div className="settings-row"><span>API token</span><code>{getToken() ? "••••••••••••" : "not set"}</code></div>
                 <div className="modal-actions">
@@ -1118,6 +1189,79 @@ export default function App() {
                   </label>
                   <div className="modal-actions"><button type="button" className="btn primary" onClick={saveChatSettings}>{settingsSaved ? "Saved" : "Save chat settings"}</button></div>
                   <p className="modal-note">Applies to local Ollama streaming chat/agent turns. Keep-alive and a stable prefix can improve warm-model and prefix-reuse behavior (observe TTFT in message stats).</p>
+                </div>
+                <div className="settings-section">
+                  <h3>Cloud keys</h3>
+                  <p className="modal-note">Keys are stored in Windows Credential Manager and never shown, logged, or sent anywhere except the chosen provider on an approved request. Local-first: with routing below at 0%, cloud is never used automatically.</p>
+                  {keysError && <div className="modal-error">⚠ {keysError}</div>}
+                  {keySavedNote && <p className="modal-note">{keySavedNote}</p>}
+                  {keyTargets.map((t) => (
+                    <div className="settings-key-row" key={t.adapter}>
+                      <span className={`key-badge ${t.configured ? "on" : "off"}`}>
+                        {t.configured ? "configured" : "not set"}
+                      </span>
+                      <strong>{t.adapter}</strong>
+                      <input
+                        type="password"
+                        value={keyDrafts[t.adapter] ?? ""}
+                        onChange={(e) => setKeyDrafts((d) => ({ ...d, [t.adapter]: e.target.value }))}
+                        placeholder={t.configured ? "replace key…" : `paste ${t.adapter} API key…`}
+                        spellCheck={false}
+                        autoComplete="off"
+                      />
+                      <button type="button" className="btn primary" disabled={keyBusy === t.adapter || (keyDrafts[t.adapter] ?? "").trim().length < 8}
+                        onClick={() => saveKey(t.adapter)}>
+                        {keyBusy === t.adapter ? "Saving…" : "Save"}
+                      </button>
+                      <button type="button" className="btn ghost" disabled={keyBusy === t.adapter || !t.configured}
+                        onClick={() => removeKey(t.adapter)}>
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <div className="settings-section">
+                  <h3>Cloud routing</h3>
+                  {routerError && <div className="modal-error">⚠ {routerError}</div>}
+                  {routerPolicy && (
+                    <>
+                      <label className="settings-field settings-toggle">
+                        <input type="checkbox" checked={routerPolicy.cloud_enabled}
+                          onChange={(e) => setRouterPolicy((p) => p ? { ...p, cloud_enabled: e.target.checked } : p)} />
+                        <span>Allow automatic cloud routing (OFF = local Ollama only)</span>
+                      </label>
+                      <label className="settings-field"><span>Cloud target share % (0–100; target, not guarantee)</span>
+                        <input type="number" min={0} max={100} value={routerPolicy.cloud_target_pct}
+                          onChange={(e) => setRouterPolicy((p) => p ? { ...p, cloud_target_pct: Math.max(0, Math.min(100, Number(e.target.value) || 0)) } : p)} />
+                      </label>
+                      <label className="settings-field"><span>Monthly budget (USD, 0 = no gate)</span>
+                        <input type="number" min={0} step="0.5" value={routerPolicy.monthly_budget_usd}
+                          onChange={(e) => setRouterPolicy((p) => p ? { ...p, monthly_budget_usd: Math.max(0, Number(e.target.value) || 0) } : p)} />
+                      </label>
+                      {routerUsage && (
+                        <p className="modal-note">
+                          This month: {routerUsage.requests} requests ({routerUsage.cloud_requests} cloud) —
+                          estimated cost ${routerUsage.cost_usd_estimate.toFixed(4)} (estimate, not a bill).
+                        </p>
+                      )}
+                      <div className="modal-actions">
+                        <button type="button" className="btn primary" onClick={saveRouterPolicy}>{routerSaved ? "Saved" : "Save routing policy"}</button>
+                      </div>
+                    </>
+                  )}
+                </div>
+                <div className="settings-section">
+                  <h3>Markets</h3>
+                  {marketStatus ? (
+                    <>
+                      <p className="modal-note">{marketStatus.message}</p>
+                      <ul className="modal-list">
+                        {marketStatus.open_items.map((item) => <li key={item}>{item}</li>)}
+                      </ul>
+                    </>
+                  ) : (
+                    <p className="modal-note">Market workspace status unavailable (backend offline?).</p>
+                  )}
                 </div>
                 <div className="settings-section">
                   <h3>Cloud approvals</h3>

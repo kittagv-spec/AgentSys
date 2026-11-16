@@ -244,6 +244,24 @@ _MIGRATIONS: list[tuple[int, str]] = [
         CREATE INDEX IF NOT EXISTS idx_memory_candidates_conversation ON memory_candidates(conversation_id, created_at);
         """,
     ),
+    (
+        8,
+        """
+        CREATE TABLE IF NOT EXISTS usage_events (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            adapter TEXT,
+            prompt_tokens INTEGER,
+            output_tokens INTEGER,
+            cost_usd_estimate REAL,
+            ts REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_usage_events_ts ON usage_events(ts);
+        CREATE INDEX IF NOT EXISTS idx_usage_events_provider ON usage_events(provider, ts);
+        """,
+    ),
 ]
 
 def _init_schema(conn: sqlite3.Connection) -> int:
@@ -393,6 +411,44 @@ class Store:
             " WHERE conversation_id = ? AND created_at >= ?",
             (conversation_id, since)).fetchone()
         return int(row["n"])
+
+    def record_usage_event(self, event: dict[str, Any]) -> None:
+        """Persist one routed-request metering row (router.py)."""
+        with self._tx() as tx:
+            tx.execute(
+                "INSERT INTO usage_events (id, conversation_id, provider, model,"
+                " adapter, prompt_tokens, output_tokens, cost_usd_estimate, ts)"
+                " VALUES (:id, :conversation_id, :provider, :model, :adapter,"
+                " :prompt_tokens, :output_tokens, :cost_usd_estimate, :ts)",
+                event)
+
+    def month_usage(self, adapter: str | None = None) -> dict[str, Any]:
+        """Month-to-date metering: total requests, cloud requests, cost estimate.
+
+        Cost numbers are ESTIMATES from the router's approximate price table
+        and are labelled as estimates wherever surfaced (PRINC-04).
+        """
+        now = time.time()
+        month_start = time.mktime(time.strptime(
+            time.strftime("%Y-%m-01", time.localtime(now)), "%Y-%m-%d"))
+        if adapter:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS requests, 0 AS cloud_requests,"
+                " COALESCE(SUM(cost_usd_estimate), 0) AS cost_usd_estimate"
+                " FROM usage_events WHERE ts >= ? AND adapter = ?",
+                (month_start, adapter)).fetchone()
+        else:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS requests,"
+                " SUM(CASE WHEN adapter IS NOT NULL THEN 1 ELSE 0 END)"
+                "   AS cloud_requests,"
+                " COALESCE(SUM(cost_usd_estimate), 0) AS cost_usd_estimate"
+                " FROM usage_events WHERE ts >= ?",
+                (month_start,)).fetchone()
+        d = dict(row)
+        d["month_start"] = month_start
+        d["cost_is_estimate"] = True
+        return d
 
     def list_cloud_approvals(self, limit: int = 20) -> list[dict[str, Any]]:
         """Recent approval audit rows (no prompt/payload; ADR-009)."""

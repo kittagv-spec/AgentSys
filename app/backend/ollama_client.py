@@ -169,6 +169,49 @@ _OPENAI_BASE_URL = "https://api.openai.com/v1"
 _ANTHROPIC_BASE_URL = "https://api.anthropic.com"
 _GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
+def _credential_manager_write(target: str, secret: str) -> bool:
+    """Store a generic credential in Windows Credential Manager (CredWriteW).
+
+    Non-interactive; overwrites an existing credential with the same target.
+    The secret is never returned, logged, or echoed. Returns True on success.
+    """
+    import ctypes
+    import ctypes.wintypes as wt
+
+    # Full definition mirrors _credential_manager_read.
+    class CRED(ctypes.Structure):
+        _fields_ = [
+            ("Flags", wt.DWORD), ("Type", wt.DWORD), ("TargetName", wt.LPWSTR),
+            ("Comment", wt.LPWSTR), ("LastWritten", wt.FILETIME),
+            ("CredentialBlobSize", wt.DWORD),
+            ("CredentialBlob", ctypes.POINTER(ctypes.c_byte)),
+            ("Persist", wt.DWORD), ("AttributeCount", wt.DWORD),
+            ("Attributes", ctypes.c_void_p), ("TargetAlias", wt.LPWSTR),
+            ("UserName", wt.LPWSTR),
+        ]
+
+    blob = secret.encode("utf-16-le")
+    buf = (ctypes.c_byte * len(blob)).from_buffer_copy(blob)
+    cred = CRED()
+    cred.Flags = 0
+    cred.Type = 1  # CRED_TYPE_GENERIC
+    cred.TargetName = target
+    cred.Comment = "AgentSys managed key"
+    cred.CredentialBlobSize = len(blob)
+    cred.CredentialBlob = ctypes.cast(buf, ctypes.POINTER(ctypes.c_byte))
+    cred.Persist = 2  # CRED_PERSIST_LOCAL_MACHINE
+    cred.AttributeCount = 0
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    return bool(advapi32.CredWriteW(ctypes.byref(cred), 0))
+
+
+def _credential_manager_delete(target: str) -> bool:
+    """Delete a generic credential (CredDeleteW). True if deleted."""
+    import ctypes
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    return bool(advapi32.CredDeleteW(target, 1, 0))
+
+
 def _credential_manager_read(target: str) -> str | None:
     """Read a generic credential's secret from Windows Credential Manager.
 
@@ -230,6 +273,7 @@ class OpenAIAdapter:
 
     def __init__(self) -> None:
         self._api_key = _credential_manager_read("AgentSys-OpenAI")
+        self.last_usage: dict[str, Any] | None = None  # token usage of the last chat()
         self._client = (
             httpx.AsyncClient(
                 timeout=httpx.Timeout(connect=5.0, read=60.0, write=30.0, pool=5.0),
@@ -262,6 +306,9 @@ class OpenAIAdapter:
             )
             response.raise_for_status()
             data = response.json()
+            usage = data.get("usage") or {}
+            self.last_usage = {"prompt_tokens": usage.get("prompt_tokens"),
+                               "output_tokens": usage.get("completion_tokens")}
             return data["choices"][0]["message"]["content"] or ""
         except httpx.HTTPStatusError as exc:
             raise CloudAdapterError(
@@ -284,6 +331,7 @@ class AnthropicAdapter:
 
     def __init__(self) -> None:
         self._api_key = _credential_manager_read("AgentSys-Anthropic")
+        self.last_usage: dict[str, Any] | None = None  # token usage of the last chat()
         self._client = (
             httpx.AsyncClient(
                 timeout=httpx.Timeout(connect=5.0, read=60.0, write=30.0, pool=5.0),
@@ -321,6 +369,9 @@ class AnthropicAdapter:
             )
             response.raise_for_status()
             data = response.json()
+            usage = data.get("usage") or {}
+            self.last_usage = {"prompt_tokens": usage.get("input_tokens"),
+                               "output_tokens": usage.get("output_tokens")}
             return "".join(block.get("text", "") for block in data.get("content", []))
         except httpx.HTTPStatusError as exc:
             raise CloudAdapterError(
@@ -344,6 +395,7 @@ class GeminiAdapter:
 
     def __init__(self) -> None:
         self._api_key = _credential_manager_read("AgentSys-Gemini")
+        self.last_usage: dict[str, Any] | None = None  # token usage of the last chat()
         read_timeout = float(os.environ.get("AGENTSYS_GEMINI_READ_TIMEOUT", "120"))
         self._client = (
             httpx.AsyncClient(
@@ -379,6 +431,9 @@ class GeminiAdapter:
             )
             response.raise_for_status()
             data = response.json()
+            usage = data.get("usageMetadata") or {}
+            self.last_usage = {"prompt_tokens": usage.get("promptTokenCount"),
+                               "output_tokens": usage.get("candidatesTokenCount")}
             return "".join(
                 part.get("text", "")
                 for candidate in data.get("candidates", [])

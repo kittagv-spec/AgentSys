@@ -235,6 +235,41 @@ export const api = {
       body: JSON.stringify(body),
     }).then((r) => jsonOrThrow<{ ok: boolean; response?: string; error?: string }>(r)),
 
+  /** Key facility (Phase 9): presence only, never secrets. */
+  listKeys: (): Promise<{ targets: Array<{ adapter: string; credential_target: string; configured: boolean }> }> =>
+    apiFetch(`${API_BASE}/api/keys`).then((r) => jsonOrThrow(r)),
+
+  storeKey: (adapter: string, api_key: string): Promise<{ ok: boolean; adapter: string; configured: boolean }> =>
+    apiFetch(`${API_BASE}/api/keys`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ adapter, api_key }),
+    }).then((r) => jsonOrThrow(r)),
+
+  deleteKey: (adapter: string): Promise<{ ok: boolean; adapter: string; configured: boolean }> =>
+    apiFetch(`${API_BASE}/api/keys/${encodeURIComponent(adapter)}`, {
+      method: "DELETE",
+    }).then((r) => jsonOrThrow(r)),
+
+  /** Unified router (Phase 9): policy + month-to-date metering. */
+  routerStatus: (): Promise<{
+    policy: { cloud_enabled: boolean; cloud_target_pct: number; monthly_budget_usd: number };
+    usage: { requests: number; cloud_requests: number; cost_usd_estimate: number; cost_is_estimate: boolean };
+    adapters: Array<{ name: string; configured: boolean }>;
+    note: string;
+  }> => apiFetch(`${API_BASE}/api/router`).then((r) => jsonOrThrow(r)),
+
+  setRouterPolicy: (policy: { cloud_enabled?: boolean; cloud_target_pct?: number; cloud_monthly_budget_usd?: number }): Promise<unknown> =>
+    apiFetch(`${API_BASE}/api/router/policy`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(policy),
+    }).then((r) => jsonOrThrow(r)),
+
+  /** India-market workspace (Phase 9 scaffold): honest NOT CONFIGURED state. */
+  marketStatus: (): Promise<{ configured: boolean; message: string; open_items: string[]; note: string }> =>
+    apiFetch(`${API_BASE}/api/markets/status`).then((r) => jsonOrThrow(r)),
+
   /** Reminders (ADR-008). */
   listReminders: (): Promise<{ reminders: Array<{
     id: string;

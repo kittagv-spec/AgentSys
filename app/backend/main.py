@@ -34,7 +34,10 @@ from ollama_client import (DEFAULT_BASE_URL, OllamaClient, OllamaError,
                            init_anthropic_adapter, get_anthropic_adapter,
                            init_gemini_adapter, get_gemini_adapter)
 from ollama_client import CloudAdapterError, OpenAIAdapter
+from ollama_client import _credential_manager_write, _credential_manager_delete
 from model_provider import OllamaProvider
+from router import ModelRouter, RouteDecision  # noqa: F401 (RouteDecision re-exported for tests)
+import market as market_module
 from store import Store
 
 @contextlib.asynccontextmanager
@@ -150,6 +153,7 @@ store = Store()
 openai_adapter = init_openai_adapter()
 anthropic_adapter = init_anthropic_adapter()
 gemini_adapter = init_gemini_adapter()
+model_router = ModelRouter(store)  # unified local/cloud routing + metering (Need1 6-7)
 logger.info("AgentSys API starting (schema v%s, token configured=%s)",
             store.schema_version, bool(os.environ.get("AGENTSYS_API_TOKEN")))
 
@@ -1003,6 +1007,7 @@ async def cloud_chat(body: CloudChatIn) -> dict[str, Any]:
                                   model=body.model, stats={"cloud": True,
                                                            "adapter": body.adapter})
         message_id = saved["id"]
+    _meter_cloud_request(body.adapter, adapter, body.model, body.conversation_id)
     return {"ok": True, "response": content, "model": body.model,
             "adapter": body.adapter, "message_id": message_id}
 
@@ -1049,7 +1054,8 @@ async def approved_cloud(body: ApprovedCloudIn) -> dict[str, Any]:
         return {"ok": False, "error": "Approval already used."}
 
     adapter_name = approval.get("adapter") or "openai"
-    adapter = (get_gemini_adapter() if adapter_name == "gemini"
+    adapter = (get_anthropic_adapter() if adapter_name == "anthropic"
+               else get_gemini_adapter() if adapter_name == "gemini"
                else get_openai_adapter())
     if adapter is None:
         logger.warning("Cloud approval claimed but adapter missing id=%s adapter=%s",
@@ -1064,8 +1070,162 @@ async def approved_cloud(body: ApprovedCloudIn) -> dict[str, Any]:
     saved = store.add_message(body.conversation_id, "assistant", content,
                               model=approval["model"],
                               stats={"cloud": True, "adapter": adapter_name})
+    _meter_cloud_request(adapter_name, adapter, approval["model"],
+                         body.conversation_id)
     return {"ok": True, "response": content, "model": approval["model"],
             "adapter": adapter_name, "message_id": saved["id"]}
+
+
+# -- Phase 9: unified router, metering, key facility, market scaffold ---------
+# (Need1 sections 4, 6, 7; CLOUD-01..05, ROUTE-01/02, MKT-01..05 scaffold)
+
+_CLOUD_TARGETS = {"openai": "AgentSys-OpenAI",
+                  "anthropic": "AgentSys-Anthropic",
+                  "gemini": "AgentSys-Gemini"}
+
+
+def _meter_cloud_request(adapter_name: str, adapter: Any, model: str,
+                         conversation_id: str | None) -> None:
+    """Record one usage event from the adapter's captured token counts.
+
+    Tokens come from the provider's usage block; the cost is an ESTIMATE
+    (router's approximate price table) and is labelled as such everywhere
+    it surfaces. Never raises into the chat path.
+    """
+    try:
+        usage = getattr(adapter, "last_usage", None) or {}
+        model_router.record(conversation_id=conversation_id,
+                            provider=adapter_name, model=model,
+                            adapter=adapter_name,
+                            prompt_tokens=usage.get("prompt_tokens"),
+                            output_tokens=usage.get("output_tokens"))
+    except Exception:  # pragma: no cover - metering must never break chat
+        logger.warning("Usage metering failed adapter=%s", adapter_name,
+                       exc_info=True)
+
+
+class CloudKeyIn(BaseModel):
+    adapter: str = Field(pattern="^(openai|anthropic|gemini)$")
+    api_key: str = Field(min_length=8, max_length=512)
+
+
+@app.get("/api/keys")
+async def list_keys() -> dict[str, Any]:
+    """Key facility status: which Credential Manager targets are configured.
+
+    Never returns or echoes any secret - only presence booleans.
+    """
+    return {"targets": [
+        {"adapter": name, "credential_target": target,
+         "configured": _configured(name)}
+        for name, target in _CLOUD_TARGETS.items()
+    ]}
+
+
+def _configured(adapter_name: str) -> bool:
+    return {"openai": openai_adapter, "anthropic": anthropic_adapter,
+            "gemini": gemini_adapter}[adapter_name] is not None
+
+
+@app.post("/api/keys")
+async def store_key(body: CloudKeyIn) -> dict[str, Any]:
+    """Store a cloud API key in Windows Credential Manager (CredWriteW).
+
+    The key is written to the OS credential store and never logged, echoed,
+    persisted to the database, or included in the response.
+    """
+    target = _CLOUD_TARGETS[body.adapter]
+    if not _credential_manager_write(target, body.api_key):
+        raise HTTPException(status_code=500,
+                            detail="Windows Credential Manager write failed.")
+    # Re-init the adapter so it picks up the new key without an app restart.
+    global openai_adapter, anthropic_adapter, gemini_adapter
+    if body.adapter == "openai":
+        openai_adapter = init_openai_adapter()
+    elif body.adapter == "anthropic":
+        anthropic_adapter = init_anthropic_adapter()
+    else:
+        gemini_adapter = init_gemini_adapter()
+    logger.info("Credential stored adapter=%s (key not logged)", body.adapter)
+    return {"ok": True, "adapter": body.adapter, "configured": True}
+
+
+@app.delete("/api/keys/{adapter}")
+async def delete_key(adapter: str) -> dict[str, Any]:
+    """Remove a stored key (CredDeleteW). 404 if no credential exists."""
+    if adapter not in _CLOUD_TARGETS:
+        raise HTTPException(status_code=404, detail="Unknown adapter.")
+    if not _credential_manager_delete(_CLOUD_TARGETS[adapter]):
+        raise HTTPException(status_code=404,
+                            detail="No stored credential for this adapter.")
+    global anthropic_adapter, gemini_adapter, openai_adapter
+    if adapter == "openai":
+        openai_adapter = init_openai_adapter()
+    elif adapter == "anthropic":
+        anthropic_adapter = init_anthropic_adapter()
+    else:
+        gemini_adapter = init_gemini_adapter()
+    return {"ok": True, "adapter": adapter, "configured": False}
+
+
+@app.get("/api/router")
+async def router_status() -> dict[str, Any]:
+    """Routing policy, month-to-date metering, and adapter configuration.
+
+    Cost numbers are ESTIMATES from the router's approximate price table
+    and are labelled as estimates (PRINC-04).
+    """
+    policy = model_router.policy_from_settings()
+    usage = model_router.month_usage()
+    return {
+        "policy": {"cloud_enabled": policy.cloud_enabled,
+                   "cloud_target_pct": policy.cloud_target_pct,
+                   "monthly_budget_usd": policy.monthly_budget_usd},
+        "usage": usage,
+        "adapters": [
+            {"name": name, "configured": _configured(name)}
+            for name in _CLOUD_TARGETS
+        ],
+        "note": "Cost figures are estimates, not provider bills.",
+    }
+
+
+class RouterPolicyIn(BaseModel):
+    cloud_enabled: bool | None = None
+    cloud_target_pct: int | None = Field(default=None, ge=0, le=100)
+    cloud_monthly_budget_usd: float | None = Field(default=None, ge=0)
+
+
+@app.post("/api/router/policy")
+async def set_router_policy(body: RouterPolicyIn) -> dict[str, Any]:
+    """Update routing policy (settings-backed; survives restart)."""
+    if body.cloud_target_pct is not None:
+        store.set_setting("cloud_target_pct", str(body.cloud_target_pct))
+    if body.cloud_monthly_budget_usd is not None:
+        store.set_setting("cloud_monthly_budget_usd",
+                          str(body.cloud_monthly_budget_usd))
+    if body.cloud_enabled is not None:
+        store.set_switch("cloud_enabled", body.cloud_enabled)
+    return await router_status()
+
+
+@app.get("/api/markets/status")
+async def markets_status() -> dict[str, Any]:
+    """India-market workspace status (MKT scaffold).
+
+    Honest absence: with no configured source this reports NOT CONFIGURED.
+    AgentSys does not fabricate or infer market prices (Need1 section 4).
+    """
+    return market_module.status()
+
+
+@app.get("/api/markets/quotes")
+async def markets_quotes() -> dict[str, Any]:
+    """Refuses without a configured source (fail closed; no synthetic data)."""
+    result = market_module.quotes()
+    if result.get("error") == "not_configured":
+        raise HTTPException(status_code=409, detail=result["message"])
+    return result
 
 
 @app.post("/api/agent")
