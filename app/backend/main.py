@@ -407,6 +407,14 @@ async def truncate_conversation(conversation_id: str, body: dict[str, Any]) -> d
     return {"ok": True}
 
 
+@app.get("/api/conversations/{conversation_id}/memory")
+async def get_memory(conversation_id: str) -> dict[str, Any]:
+    if store.get_conversation(conversation_id) is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    import memory
+    return memory.get_context(store, conversation_id)
+
+
 # -- chat (SSE) ---------------------------------------------------------------
 
 def _history(conversation_id: str) -> list[dict[str, str]]:
@@ -425,6 +433,8 @@ async def chat(body: ChatIn) -> StreamingResponse:
         raise HTTPException(status_code=404, detail="Conversation not found.")
 
     user_msg = store.add_message(body.conversation_id, "user", body.content)
+    import memory
+    memory.update(store, body.conversation_id, user_msg["id"], body.content)
     messages = _history(body.conversation_id)
     started = time.monotonic()
     parts: list[str] = []
@@ -1029,6 +1039,8 @@ async def agent(body: AgentIn) -> StreamingResponse:
 
     store.add_message(body.conversation_id, "user", body.content)
     user_msg = store.get_messages(body.conversation_id)[-1]
+    import memory
+    memory.update(store, body.conversation_id, user_msg["id"], body.content)
     base_messages = _history(body.conversation_id)
     started = time.monotonic()
     tools_enabled = _wants_tools(body.content)
@@ -1484,6 +1496,21 @@ async def runtime_audit(run_id: str | None = None,
 async def runtime_recover() -> dict[str, Any]:
     """Apply crash-recovery rules to runs left mid-flight (Architecture §4.4)."""
     return {"recovered": runtime.recover()}
+
+
+class FilePreviewIn(BaseModel):
+    path: str = Field(min_length=1)
+    content: str = Field(max_length=262144)
+
+
+@app.post("/api/files/preview")
+async def preview_file_action(body: FilePreviewIn) -> dict[str, Any]:
+    """Return a unified diff; no file mutation occurs."""
+    import file_actions
+    try:
+        return file_actions.unified_diff(body.path, body.content)
+    except file_tools.ToolError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # -- Phase 4: document knowledge base -----------------------------------------

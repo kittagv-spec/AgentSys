@@ -149,7 +149,7 @@ def test_registry_has_no_unknown_tool():
     assert tool_registry.get("does_not_exist") is None
     assert set(tool_registry.names()) == {
         "calculate", "echo", "list_directory", "read_text_file",
-        "search_documents"}
+        "write_text_file", "search_documents"}
 
 
 def test_calculator_is_safe_and_deterministic():

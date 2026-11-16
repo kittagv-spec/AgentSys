@@ -494,3 +494,11 @@ DoneNow sections 16-17 verification pass - 2026-11-15
 User ownership note 2 - 2026-11-15
 - Per user instruction: SmartScreen verification and public release/publishing are COMPLETELY SKIPPED for all agent work - the user will do them personally at their own free time. Do not attempt, prepare, or resume this workstream until explicitly asked. Same standing rule as the cloud-key tasks.
 
+Host acceptance + Phases 6/7 + release 0.1.7 verification pass - 2026-11-16
+- Host-PC functional acceptance of frozen 0.1.6 (user-recorded, DoneNow updated): Ollama discovery (0.40.16, 28 models), chat+streaming SSE, installed-app Tavily web_search with tool events, ingestion+indexing (1 doc/1 chunk test corpus), retrieval with citations (path + heading metadata), web e2e. Note: no registered installed-app entry was exposed, so acceptance used dist\\AgentSys-0.1.6 packaged executable - recorded as such, not fabricated.
+- Phase 6 (memory) VERIFIED: memory.py (extract_candidates from user messages only, is_sensitive redaction BEFORE persistence), memory_candidates table + index, GET /api/conversations/{id}/memory, schema migration chain now [1..7].
+- Phase 7 (approved file actions) VERIFIED: file_actions.py (.agentsys-backup backup-on-replace, os.replace atomic swap), write_text_file registered as tool contract (test_phase3 registry set updated accordingly), POST /api/files/preview diff endpoint, one-time approval via existing runtime approval/journal infrastructure.
+- Release 0.1.7 VERIFIED: VERSION + package.json 0.1.7; dist artifacts re-hashed and MATCH the user's reported SHA256s (setup.exe A8EA82...937, zip 921552...680); frontend build passes.
+- Test-count discrepancy: the user reported "93 passed"; actual current suite = 104/104 on Python 3.12 AND 3.13. Treat 93 as a stale/mid-development count; the suite now passes with zero failures. (Suite grew 102 -> 104 with the Phase 6/7 tests minus any consolidations.)
+- Housekeeping: Word lockfile pattern (~$*) gitignored.
+

@@ -242,6 +242,29 @@ def _register_file_tools() -> None:
         idempotent=True,
         owner="agentsys.tools.files",
     ))
+    try:
+        import file_actions
+        register(make_tool(
+            name="write_text_file",
+            version="1",
+            description="Write UTF-8 text inside the approved scope; exact one-time approval required.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "File path."},
+                    "content": {"type": "string", "description": "Complete new UTF-8 content."},
+                },
+                "required": ["path", "content"],
+            },
+            run=file_actions.run_write_text_file,
+            risk=RiskTier.ELEVATED,
+            side_effect=SideEffect.WRITE,
+            scopes=("path",),
+            idempotent=False,
+            owner="agentsys.tools.files.write",
+        ))
+    except Exception:  # pragma: no cover
+        pass
 
 
 def _register_retrieval_tool() -> None:

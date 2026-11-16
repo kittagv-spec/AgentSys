@@ -1,7 +1,7 @@
 ﻿# AgentSys - Completed Work Record
 
-Release: 0.1.6
-Date: 15 November 2026
+Release: 0.1.7
+Date: 16 November 2026
 
 
 ## 1. Application Architecture
@@ -73,7 +73,7 @@ Single source of truth:
 
 D:\AgentSys\VERSION
 
-Current version: 0.1.6
+Current version: 0.1.7
 
 Changes:
 - Build script reads VERSION automatically.
@@ -85,10 +85,10 @@ Changes:
 - FastAPI obtains its version from AGENTSYS_VERSION.
 
 Verified:
-- Root VERSION: 0.1.6
-- package.json: 0.1.6
-- package-lock.json: 0.1.6
-- Desktop source version: 0.1.6
+- Root VERSION: 0.1.7
+- package.json: 0.1.7
+- package-lock.json: 0.1.7
+- Desktop source version: 0.1.7
 
 ## 6. Release 0.1.6 Build
 
@@ -174,26 +174,31 @@ Windows Sandbox cannot automatically access the host PC's D:\Keys\.env.
 
 No new key or source modification required.
 
-## 9. Outstanding Tests
+## 9. Host-PC Functional Acceptance — 0.1.6
 
-1. Actual Tavily search from installed AgentSys on host PC.
-2. Ollama connectivity and model discovery.
-3. Chat response and streaming.
-4. Document ingestion and indexing.
-5. Knowledge-base retrieval and citations.
-6. Web search end-to-end operation.
-7. ~~Final shutdown and port-release verification~~ — **DONE 2026-11-15 (Windows Sandbox):** desktop closed via window X; AgentSysDesktop and AgentSysBackend terminated, ports 8175 and 8176 released (process + port checks empty). Job Object kill-on-close and graceful-shutdown API verified in the packaged build.
+Date: 16 November 2026
+Environment: Host PC using the frozen 0.1.6 packaged release
+Result: PASS for all executable items
+
+1. Ollama discovery: Ollama 0.40.16 detected; 28 installed models returned.
+2. Chat and streaming: `/api/chat` returned SSE `delta` and `done` events.
+3. Installed-app Tavily search: Web switch enabled and the AgentSys agent loop completed `web_search` with successful `tool_start`, `tool_end`, and `done` events.
+4. Ingestion and indexing: acceptance corpus indexed successfully with 1 document and 1 chunk.
+5. Retrieval and citations: search returned a non-abstained result with source path and heading metadata.
+6. Web end-to-end: Tavily search completed through the runtime without an error event.
+
+The machine did not expose a registered installed-app entry, so the frozen packaged executable under `dist\AgentSys-0.1.6` was used for this acceptance pass.
 
 ## 10. Known Warnings
 
 - Starlette/httpx TestClient deprecation warning (third-party, non-fatal).
-- ~~Python SyntaxWarning in app\desktop\run.py (unescaped backslash in HTML error message)~~ — **Fixed in source 2026-11-15** (`%LOCALAPPDATA%\AgentSys...` now uses an escaped backslash; output unchanged; verified with `py -W error::SyntaxWarning`). The fix is **not** in the 0.1.6 artifacts — 0.1.6 stays frozen as baseline per section 11; the fix ships in the next rebuild.
+- ~~Python SyntaxWarning in app\desktop\run.py (unescaped backslash in HTML error message)~~ — **Fixed in source 2026-11-15 and included in 0.1.7** (`%LOCALAPPDATA%\AgentSys...` now uses an escaped backslash; output unchanged; verified with `py -W error::SyntaxWarning`).
 
 ## 11. Baseline and Preservation
 
-Current baseline: AgentSys 0.1.6.
+Current baseline: AgentSys 0.1.7.
 
-- Preserve 0.1.5 and 0.1.6 release artifacts.
+- Preserve 0.1.6 and 0.1.7 release artifacts.
 - Do not rebuild without a specific correction or feature requirement.
 - Back up project files before modifications.
 - Continue using PowerShell for project operations and source changes.
@@ -401,3 +406,116 @@ Resume when explicitly approved:
 Status: DEFERRED — NO PUBLICATION AUTHORIZED
 
 > **Owner note (2026-11-15):** SmartScreen verification and any public release/publishing will be done **by the user personally, at their own timing**. Completely out of scope for all agent sessions — do not attempt, prepare, or resume this workstream, even the "resume steps" above, until the user explicitly takes it up.
+
+## 18. Pytest temporary-directory ACL root-cause investigation — IN PROGRESS
+
+Date: 16-Nov-2026
+
+### Problem reproduced
+- D:\AgentSys\.pytest-tmp became ACL-restricted again.
+- Root and 25 inspected pytest child directories reported protected ACL inheritance.
+- Root owner: KIRON-PC\NXTGN.
+- Root DACL contained only:
+  - OWNER RIGHTS — Full Control
+  - SYSTEM — Full Control
+  - BUILTIN\Administrators — Full Control
+- Normal user access was not explicitly present in the DACL.
+
+### Audit configuration
+- Windows File System auditing enabled for Success and Failure.
+- Target directory: D:\AgentSys\.pytest-tmp.
+- Audit principal: Everyone.
+- Audited rights: ChangePermissions and TakeOwnership.
+- Inheritance enabled for child directories and files.
+- Audit configuration verified successfully.
+
+### Event investigation
+- Event 4663 successfully captured.
+- Controlled test identified PowerShell PID 5360.
+- PowerShell was an interactive process launched by Explorer.
+- Process creation time: 15-Nov-2026 09:51:33.
+- Events at 23:58:54 and 23:58:56 corresponded to the controlled audit test.
+- Another WRITE_DAC / WRITE_OWNER event appeared at 00:00:45.
+- No matching Event 4670 was captured.
+- No evidence currently establishes which process caused the original ACL restriction.
+
+### Security and backup inventory
+- Microsoft Defender active with real-time protection enabled.
+- Windows Search Indexer running.
+- Adobe Collaboration Sync processes present.
+- Google Updater tasks present.
+- Windows Backup service stopped during inspection.
+- No backup, antivirus or monitoring process has been identified as the cause.
+- No security exclusions or protection settings changed.
+
+### Current decisions
+- Preserve existing ACL backups.
+- Keep targeted auditing enabled.
+- Do not reset ACLs during evidence collection.
+- Do not disable Defender or add exclusions.
+- Avoid attributing the problem to PowerShell based solely on controlled-test events.
+
+### Pending investigation
+1. Extend targeted auditing to %TEMP%\pytest-of-NXTGN.
+2. Capture a genuinely new unexpected ACL modification.
+3. Examine Event 4670 and related Event 4663 records.
+4. Identify the actual executable and process responsible.
+5. Determine whether backup, antivirus, indexing or another process is involved.
+6. Repair permissions only after preserving relevant evidence.
+7. Run repeatability tests after the cause is understood.
+
+Status: IN PROGRESS — ROOT CAUSE NOT IDENTIFIED.
+
+## 19. Phase 6 — Memory
+
+Date: 16 November 2026
+Result: PASS
+
+Implemented:
+- Rolling per-conversation context summary based on recent user messages.
+- Candidate extraction from user messages only; assistant messages are excluded.
+- Sensitive-data detection for credentials and personal identifiers.
+- Sensitive candidates are stored only as a redacted marker and flagged for policy handling.
+- Memory context endpoint: `GET /api/conversations/{conversation_id}/memory`.
+- SQLite schema migration to version 7.
+
+Focused memory tests passed as part of the 93-test backend regression run.
+
+## 20. Phase 7 — Approved File Actions
+
+Date: 16 November 2026
+Result: PASS
+
+Implemented:
+- `write_text_file` tool restricted to approved folder scopes.
+- Unified-diff preview endpoint: `POST /api/files/preview`.
+- Exact-payload, one-time approval through the existing runtime approval and journal infrastructure.
+- UTF-8 content-size limit of 256 KiB.
+- Backup-on-replace using `.agentsys-backup`.
+- Atomic replacement using a flushed temporary file and `os.replace`.
+
+Focused file-action tests passed as part of the 93-test backend regression run.
+
+## 21. Release 0.1.7 Rebuild and Validation
+
+Date: 16 November 2026
+Result: PASS
+
+Release 0.1.7 includes the queued `app\desktop\run.py` escape correction, Phase 6 memory, and Phase 7 approved file actions.
+
+Validation:
+- Frontend TypeScript/Vite production build passed.
+- Backend regression: 93 passed.
+- Packaged 0.1.7 startup and API smoke test passed.
+- Packaged OpenAPI version reported 0.1.7.
+- Packaged memory endpoint passed.
+- Packaged unified-diff preview endpoint passed.
+
+Release artifacts:
+
+| Artifact | SHA256 |
+|---|---|
+| `dist\AgentSys-0.1.7-setup.exe` | `A8EA82E93D8AA5A8E75ADC079C86A52EC30CC6ABAECFDC1CC42539BDDF8F6937` |
+| `dist\AgentSys-0.1.7-win-x64.zip` | `921552C419B8B13EC964DD56C30C7728D409A5F66323CE844DF19F5352FB1680` |
+
+The 0.1.6 artifacts remain preserved as the previous baseline.

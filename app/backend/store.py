@@ -188,7 +188,6 @@ _MIGRATIONS: list[tuple[int, str]] = [
             updated_at   REAL NOT NULL,
             UNIQUE(root)
         );
-
         CREATE TABLE IF NOT EXISTS ingest_documents (
             id              TEXT PRIMARY KEY,
             source_id       TEXT NOT NULL,
@@ -207,50 +206,45 @@ _MIGRATIONS: list[tuple[int, str]] = [
             created_at      REAL NOT NULL,
             UNIQUE(source_id, path)
         );
-
-        CREATE INDEX IF NOT EXISTS idx_ingest_documents_source
-            ON ingest_documents (source_id, path);
-        CREATE INDEX IF NOT EXISTS idx_ingest_documents_sha
-            ON ingest_documents (sha256);
-
+        CREATE INDEX IF NOT EXISTS idx_ingest_documents_source ON ingest_documents (source_id, path);
+        CREATE INDEX IF NOT EXISTS idx_ingest_documents_sha ON ingest_documents (sha256);
         CREATE TABLE IF NOT EXISTS ingest_chunks (
-            id           INTEGER PRIMARY KEY AUTOINCREMENT,
-            doc_id       TEXT NOT NULL REFERENCES ingest_documents(id) ON DELETE CASCADE,
-            chunk_index  INTEGER NOT NULL,
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id TEXT NOT NULL REFERENCES ingest_documents(id) ON DELETE CASCADE,
+            chunk_index INTEGER NOT NULL,
             heading_path TEXT NOT NULL,
-            text         TEXT NOT NULL,
-            token_count  INTEGER NOT NULL DEFAULT 0,
+            text TEXT NOT NULL,
+            token_count INTEGER NOT NULL DEFAULT 0,
             UNIQUE(doc_id, chunk_index)
         );
-
-        CREATE INDEX IF NOT EXISTS idx_ingest_chunks_doc
-            ON ingest_chunks (doc_id, chunk_index);
-
+        CREATE INDEX IF NOT EXISTS idx_ingest_chunks_doc ON ingest_chunks (doc_id, chunk_index);
         CREATE VIRTUAL TABLE IF NOT EXISTS ingest_chunks_fts USING fts5(
-            text,
-            heading_path,
-            doc_id UNINDEXED,
-            chunk_index UNINDEXED,
-            tokenize = 'unicode61'
+            text, heading_path, doc_id UNINDEXED, chunk_index UNINDEXED, tokenize = 'unicode61'
         );
-
-        CREATE TABLE IF NOT EXISTS ingest_manifest (
-            key          TEXT PRIMARY KEY,
-            value        TEXT NOT NULL,
-            updated_at   REAL NOT NULL
-        );
-
+        CREATE TABLE IF NOT EXISTS ingest_manifest (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS ingest_vectors (
-            chunk_rowid INTEGER PRIMARY KEY,
-            dim         INTEGER NOT NULL,
-            model       TEXT NOT NULL,
-            vec         BLOB NOT NULL,
-            updated_at  REAL NOT NULL
+            chunk_rowid INTEGER PRIMARY KEY, dim INTEGER NOT NULL, model TEXT NOT NULL, vec BLOB NOT NULL, updated_at REAL NOT NULL
         );
         """,
     ),
+    (
+        7,
+        """
+        CREATE TABLE IF NOT EXISTS conversation_context (
+            conversation_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+            summary TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS memory_candidates (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            source_message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+            candidate TEXT NOT NULL, sensitive INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'candidate', created_at REAL NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_memory_candidates_conversation ON memory_candidates(conversation_id, created_at);
+        """,
+    ),
 ]
-
 
 def _init_schema(conn: sqlite3.Connection) -> int:
     """Apply pending migrations. Returns the resulting schema version."""
