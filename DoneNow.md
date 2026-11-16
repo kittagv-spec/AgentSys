@@ -519,3 +519,57 @@ Release artifacts:
 | `dist\AgentSys-0.1.7-win-x64.zip` | `921552C419B8B13EC964DD56C30C7728D409A5F66323CE844DF19F5352FB1680` |
 
 The 0.1.6 artifacts remain preserved as the previous baseline.
+
+## 22. Memory Wiring Completion
+
+Date: 16 November 2026
+Status: COMPLETE IN SOURCE — REBUILD PENDING
+
+- Rolling memory summary is now inserted as a redacted `system` context message during chat and agent prompt assembly.
+- Sensitive user messages are represented in summaries as `[redacted sensitive user message]`.
+- Candidate records have explicit `candidate`, `approved`, and `discarded` states.
+- Candidate review endpoint: `POST /api/conversations/{conversation_id}/memory/{candidate_id}`.
+- The frontend now provides a Memory review panel with Approve and Discard actions.
+- Only approved memory candidates are added to the durable approved-memory prompt section.
+- Focused backend memory tests passed; frontend memory review UI compiled successfully before the later source-only Phase 8 changes.
+
+## 23. Phase 8 — Elevated Integrations
+
+Date: 16 November 2026
+Status: COMPLETE IN SOURCE — REBUILD PENDING
+
+- Added configurable web domain allowlist via `AGENTSYS_WEB_ALLOWED_DOMAINS` and `/api/web/allowlist`.
+- Tavily searches pass approved domains through `include_domains`.
+- Public page fetches reject hosts outside the configured allowlist while retaining the private-network SSRF guard.
+- Search results now include numbered source attribution and a `Sources:` section for answer grounding.
+- Existing knowledge-base retrieval and reminders remain approved in-app integrations.
+- Focused allowlist/source-attribution tests passed.
+
+## 24. Phase 10 — Packaging and Hardening Validation
+
+Date: 16 November 2026
+Status: VALIDATED AGAINST 0.1.7 DATA PATH
+
+Backup/restore validation:
+- Created a schema-v7 database containing a phase10 backup marker.
+- Created an archive with `scripts\backup_data.py`.
+- Removed the database and restored it with `scripts\restore_data.py`.
+- SQLite `PRAGMA integrity_check` returned `ok`.
+- The phase10 backup marker was recovered successfully.
+- Restore created the documented safety-copy behavior when replacing an existing database.
+
+Upgrade/rollback procedure:
+- Upgrade: install the new release over the existing per-user installation; the `%LOCALAPPDATA%\AgentSys` data root is outside the install directory and remains intact.
+- Rollback: close AgentSys, reinstall the preserved previous release artifact, and restore the latest backup only if required.
+- Uninstall retains user data unless `-RemoveData` is explicitly supplied.
+
+## 25. Post-task Regression
+
+Date: 16 November 2026
+
+- Complete backend regression: **106 passed**.
+- Backup/restore validation: SQLite integrity `ok`; phase10 marker recovered.
+- Frontend memory review UI build had already passed before the source-only Phase 8 backend changes.
+- No release rebuild was performed, per instruction; the current source is ahead of the packaged 0.1.7 artifacts.
+
+Status: PASSED — SOURCE VALIDATED; PACKAGED RELEASE REBUILD PENDING

@@ -28,6 +28,19 @@ MAX_SNIPPET_CHARS = 600
 MAX_FETCH_BYTES = 300 * 1024
 MAX_PAGE_TEXT_CHARS = 8_000
 
+
+def allowed_domains() -> set[str]:
+    raw = os.environ.get("AGENTSYS_WEB_ALLOWED_DOMAINS", "")
+    return {part.strip().lower().lstrip(".") for part in raw.split(",") if part.strip()}
+
+
+def _domain_allowed(host: str | None) -> bool:
+    allow = allowed_domains()
+    if not allow:
+        return True
+    host = (host or "").lower().rstrip(".")
+    return any(host == domain or host.endswith("." + domain) for domain in allow)
+
 TAVILY_ENDPOINT = "https://api.tavily.com/search"
 USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AgentSys/0.1 "
               "(local personal agent)")
@@ -89,6 +102,16 @@ def _run_web_search(args: dict) -> str:
     query = args.get("query")
     if not isinstance(query, str) or not query.strip():
         raise ToolError("A search 'query' string is required.")
+    requested_domains = args.get("domains")
+    if requested_domains is not None and (not isinstance(requested_domains, list)
+                                           or not all(isinstance(d, str) for d in requested_domains)):
+        raise ToolError("'domains' must be a list of host names.")
+    domains = sorted({d.strip().lower().lstrip(".") for d in (requested_domains or []) if d.strip()})
+    configured = allowed_domains()
+    if configured:
+        domains = sorted(set(domains) & configured) if domains else sorted(configured)
+        if requested_domains and not domains:
+            raise ToolError("The requested domains are outside the approved web allowlist.")
     key = get_env("TAVILY_API_KEY")
     if not key:
         raise ToolError(
@@ -99,7 +122,8 @@ def _run_web_search(args: dict) -> str:
         r = httpx.post(
             TAVILY_ENDPOINT,
             json={"api_key": key, "query": query.strip(),
-                  "search_depth": "basic", "max_results": MAX_SEARCH_RESULTS},
+                  "search_depth": "basic", "max_results": MAX_SEARCH_RESULTS,
+                  **({"include_domains": domains} if domains else {})},
             headers={"User-Agent": USER_AGENT},
             timeout=20.0,
         )
@@ -118,16 +142,21 @@ def _run_web_search(args: dict) -> str:
     if not results:
         return f'No search results found for "{query.strip()}".'
     lines = [f'Web search results for "{query.strip()}":']
+    sources: list[str] = []
     for i, item in enumerate(results[:MAX_SEARCH_RESULTS], 1):
         title = (item.get("title") or "").strip()
         url = (item.get("url") or "").strip()
         content = (item.get("content") or "").strip()
-        lines.append(f"{i}. {title}")
+        lines.append(f"[{i}] {title}")
         if url:
-            lines.append(f"   {url}")
+            lines.append(f"   Source: {url}")
+            sources.append(url)
         if content:
             snippet = content[:MAX_SNIPPET_CHARS]
-            lines.append(f"   {snippet}")
+            lines.append(f"   {snippet} [{i}]")
+    if sources:
+        lines.append("Sources:")
+        lines.extend(f"[{i}] {url}" for i, url in enumerate(sources, 1))
     return "\n".join(lines)
 
 
@@ -167,6 +196,8 @@ def _assert_public_http(url: str) -> None:
     host = parts.hostname
     if not host:
         raise ToolError("The URL has no hostname.")
+    if not _domain_allowed(host):
+        raise ToolError(f"The domain '{host}' is outside the approved web allowlist.")
     port = parts.port or (443 if parts.scheme == "https" else 80)
     try:
         infos = socket.getaddrinfo(host, port)
@@ -247,8 +278,9 @@ WEB_TOOLS: dict[str, dict] = {
                         "facts, weather."),
         "parameters": {
             "type": "object",
-            "properties": {"query": {"type": "string",
-                                     "description": "The search query."}},
+            "properties": {
+                "query": {"type": "string", "description": "The search query."},
+                "domains": {"type": "array", "items": {"type": "string"}, "description": "Optional domains, limited by the configured allowlist."}},
             "required": ["query"],
         },
         "run": _run_web_search,

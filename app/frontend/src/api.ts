@@ -2,6 +2,7 @@ import type {
   AuditEvent,
   ConversationSummary,
   Health,
+  MemoryContext,
   Message,
   ModelInfo,
   RunDetail,
@@ -81,6 +82,15 @@ export const api = {
   deleteConversation: (id: string): Promise<{ ok: boolean }> =>
     apiFetch(`${API_BASE}/api/conversations/${id}`, { method: "DELETE" }).then((r) =>
       jsonOrThrow<{ ok: boolean }>(r)),
+  getMemory: (id: string): Promise<MemoryContext> =>
+    apiFetch(`${API_BASE}/api/conversations/${id}/memory`).then((r) => jsonOrThrow<MemoryContext>(r)),
+
+  decideMemory: (id: string, candidateId: string, decision: "approved" | "discarded"): Promise<MemoryContext> =>
+    apiFetch(`${API_BASE}/api/conversations/${id}/memory/${candidateId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision }),
+    }).then((r) => jsonOrThrow<MemoryContext>(r)),
 
   renameConversation: (id: string, title: string): Promise<ConversationSummary> =>
     apiFetch(`${API_BASE}/api/conversations/${id}`, {

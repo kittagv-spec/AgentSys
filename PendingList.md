@@ -1,8 +1,8 @@
 # AgentSys Pending List
 
 **Updated:** 2026-11-16  
-**Current state:** Host-PC acceptance items 1–6 passed against the frozen 0.1.6 release. Phase 6 and Phase 7 are implemented with focused regression coverage. Release 0.1.7 was rebuilt and re-hashed on 2026-11-16 with the queued `run.py` escape correction plus these phase changes; clean-machine reinstall remains an external gate.
-**Repo:** `D:\AgentSys` (v0.1.7 source; schema v7; 0.1.6 preserved as baseline)
+**Current state:** Host-PC acceptance items 1–6 passed against frozen 0.1.6; 0.1.7 was rebuilt and hashed. Memory wiring/review UI and Phase 8 allowlist/source attribution are now complete in source. Phase 10 backup/restore validation passed against schema v7. A subsequent release rebuild is intentionally skipped for this task and remains required before distributing these latest source changes.
+**Repo:** `D:\AgentSys` (source ahead of packaged 0.1.7; schema v7; 0.1.6 and 0.1.7 artifacts preserved)
 
 ## 1. Phase 1 — Exit status (closed with deferred gates)
 
@@ -60,9 +60,9 @@
 | 5 | Grounded retrieval | ✅ **Complete — implementation + local regression tests (2026-11-15):** Off/Smart/Always router, SQLite FTS5, optional local Ollama dense embeddings, RRF, filters, abstention, and `search_documents` runtime contract. SQLite accepted in ADR-005. Exit record: `docs/phase0/phase45-exit.md`. | 2–3 weeks |
 | 6 | Memory | ✅ **Complete — implementation + focused tests (2026-11-16):** rolling per-session user-context summary, candidate extraction from user messages only, and conservative sensitive-data redaction/flagging. | 1–2 weeks |
 | 7 | Approved file actions | ✅ **Complete — implementation + focused tests (2026-11-16):** approved-scope UTF-8 writes, unified-diff preview endpoint, backup-on-replace, atomic replacement, and exact-payload one-time approval through the existing runtime journal. | 2 weeks |
-| 8 | Optional elevated integrations | Web search adapter with domain allowlist and source attribution; other approved elevated/in-app integrations as planned | 2 weeks |
+| 8 | Optional elevated integrations | ✅ **Complete in source — 2026-11-16:** web-search domain allowlist, public-page allowlist enforcement, and numbered source attribution in Tavily results; existing knowledge-base search and reminders remain approved in-app integrations. | 2 weeks |
 | 9 | Cloud escalation | OpenAI-compatible adapter then Anthropic (ADR-009 staged path); Windows Credential Manager storage; approval/preview/network-capture gates | 1–2 weeks |
-| 10 | Packaging and hardening | Signed installer where feasible; upgrade and rollback; backup and restore; hardening/regression/release validation | 2 weeks |
+| 10 | Packaging and hardening | ✅ **Validation complete for 0.1.7 data safety path — 2026-11-16:** backup/restore integrity and data preservation verified; upgrade is in-place install over the prior release; rollback is reinstall of the preserved previous artifact. Final source changes remain pending the next release rebuild. | 2 weeks |
 
 > Note: Task details above are summarized from the plan; authoritative scope/acceptance criteria remain in `AgentSys_Execution_Plan_v1_3_2.docx`, `AgentSys_Product_Plan_v1_3_2.docx`, `AgentSys_Architecture_v1_3_2.docx`, and ADRs.
 

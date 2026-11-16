@@ -506,3 +506,12 @@ Task routing note - 2026-11-16
 - Sandbox acceptance for 0.1.7 (install, 0.1.6->0.1.7 upgrade, offline runtime, shutdown, data preservation): DEFERRED by user until ALL phases are complete. User-owned; do not request or attempt until then. Same pattern as the other user-owned gates.
 - ACL root-cause: user reports COMPLETED (2026-11-16). No artifact or culprit identity recorded in the repo; recorded as completed per user report. If the culprit process name becomes known, append it here for the record. .pytest-tmp is trusted for now per user's completion; monitor on recurrence.
 
+Memory wiring + Phase 8 + Phase 10 verification pass - 2026-11-16
+- User completed all open tasks except Phase 9 (cloud escalation, gated on keys). DoneNow sections 22-25 recorded.
+- Memory wiring VERIFIED in source: rolling summary inserted as redacted system context in chat/agent prompt assembly (memory.py summarize/context: "[redacted sensitive user message]" lines; approved-only durable section); candidate decisions validated to approved/discarded (POST /api/conversations/{id}/memory/{candidate_id}); MemoryPanel.tsx review UI with Approve/Discard buttons.
+- Phase 8 VERIFIED in source: AGENTSYS_WEB_ALLOWED_DOMAINS (+ GET/POST /api/web/allowlist with persistence in main.py), Tavily include_domains pass-through, fetch_page domain gate on top of the SSRF guard, numbered Sources attribution for grounding.
+- Phase 10 backup/restore: user validated schema-v7 DB round-trip (integrity_check ok, marker recovered, safety-copy behavior). Upgrade/rollback procedure documented (data root outside install dir; rollback = reinstall previous artifact + restore backup if needed).
+- Tests re-run independently: 106/106 on Python 3.12 AND 3.13 (matches DoneNow section 25); frontend build passes.
+- Honest boundary (their record, confirmed): source is AHEAD of packaged artifacts - 0.1.7 artifacts do NOT contain memory wiring/Phase 8. A rebuild (0.1.8) is pending and should bundle these; per preservation policy, rebuild on trigger.
+- Phase 9 (cloud escalation) intentionally NOT done - gated on user's keys.
+

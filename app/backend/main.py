@@ -415,11 +415,30 @@ async def get_memory(conversation_id: str) -> dict[str, Any]:
     return memory.get_context(store, conversation_id)
 
 
+class MemoryDecisionIn(BaseModel):
+    decision: str = Field(pattern="^(approved|discarded)$")
+
+
+@app.post("/api/conversations/{conversation_id}/memory/{candidate_id}")
+async def decide_memory_candidate(conversation_id: str, candidate_id: str, body: MemoryDecisionIn) -> dict[str, Any]:
+    if store.get_conversation(conversation_id) is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    import memory
+    result = memory.review_candidate(store, conversation_id, candidate_id, body.decision)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Memory candidate not found or already decided.")
+    return result
+
+
 # -- chat (SSE) ---------------------------------------------------------------
 
 def _history(conversation_id: str) -> list[dict[str, str]]:
-    """Full prior turns for the model, from durable storage."""
+    """Prior turns plus the redacted/approved rolling memory context."""
     history: list[dict[str, str]] = []
+    import memory
+    context = memory.prompt_context(store, conversation_id)
+    if context:
+        history.append({"role": "system", "content": context})
     for m in store.get_messages(conversation_id):
         if m["role"] in ("user", "assistant") and m["content"]:
             history.append({"role": m["role"], "content": m["content"]})
@@ -625,7 +644,8 @@ async def reminders_ics() -> Response:
 
 from tools import (TOOLS, ToolError, allowed_roots, execute, ollama_tool_specs,
                    requires_approval, add_root, remove_root)
-from web_tools import WEB_TOOLS as WEB_TOOLS_SPEC, web_configured, execute as web_execute
+from web_tools import (WEB_TOOLS as WEB_TOOLS_SPEC, web_configured,
+                        execute as web_execute, allowed_domains)
 
 MAX_AGENT_STEPS = 6          # bounded: max tool calls per run
 TOOL_RESULT_PREVIEW = 300    # chars shown in the UI chip tooltip
@@ -657,6 +677,9 @@ def _save_web_switch(enabled: bool) -> None:
 
 
 web_enabled = _load_web_switch()
+_saved_domains = store.get_setting("web_allowed_domains", "")
+if _saved_domains and "AGENTSYS_WEB_ALLOWED_DOMAINS" not in os.environ:
+    os.environ["AGENTSYS_WEB_ALLOWED_DOMAINS"] = _saved_domains
 
 # Deterministic tool gate (ADR-004: the backend authorizes tool use).
 # phi4-mini reliably over-calls tools when they are offered for casual chat
@@ -852,6 +875,26 @@ async def revoke_scope(body: ScopeIn) -> dict[str, Any]:
 
 class WebIn(BaseModel):
     enabled: bool
+
+
+class WebAllowlistIn(BaseModel):
+    domains: list[str] = Field(default_factory=list, max_length=100)
+
+
+@app.get("/api/web/allowlist")
+async def get_web_allowlist() -> dict[str, Any]:
+    return {"domains": sorted(allowed_domains())}
+
+
+@app.post("/api/web/allowlist")
+async def set_web_allowlist(body: WebAllowlistIn) -> dict[str, Any]:
+    domains = sorted({d.strip().lower().lstrip(".") for d in body.domains if d.strip()})
+    if any("/" in d or ":" in d or " " in d for d in domains):
+        raise HTTPException(status_code=400, detail="Domains must be host names without paths or ports.")
+    value = ",".join(domains)
+    store.set_setting("web_allowed_domains", value)
+    os.environ["AGENTSYS_WEB_ALLOWED_DOMAINS"] = value
+    return {"domains": domains}
 
 
 @app.get("/api/web")

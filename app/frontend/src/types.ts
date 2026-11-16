@@ -41,6 +41,21 @@ export interface Message {
   created_at_utc?: string;
 }
 
+export interface MemoryCandidate {
+  id: string;
+  candidate: string;
+  sensitive: number;
+  status: "candidate" | "approved" | "discarded";
+  created_at: number;
+  source_message_id: string;
+}
+
+export interface MemoryContext {
+  summary: string;
+  updated_at: number | null;
+  candidates: MemoryCandidate[];
+}
+
 export interface ModelInfo {
   name: string;
   cloud: boolean;

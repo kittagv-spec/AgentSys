@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, API_BASE, getToken } from "./api";
-import type { ConversationSummary, Message, ModelInfo, RunDetail, ToolStep } from "./types";
+import type { ConversationSummary, MemoryContext, Message, ModelInfo, RunDetail, ToolStep } from "./types";
 import { Sidebar } from "./components/Sidebar";
 import { Composer } from "./components/Composer";
 import { MessageList } from "./components/MessageList";
 import { ActivityTimeline } from "./components/ActivityTimeline";
+import { MemoryPanel } from "./components/MemoryPanel";
 
 /** Prefer the ADR-003 interim selection, else the first installed local model. */
 function defaultModel(models: ModelInfo[]): ModelInfo | null {
@@ -119,6 +120,18 @@ export default function App() {
     setError(null);
   }, [streaming]);
 
+  const openMemory = useCallback(() => {
+    if (!activeId) return;
+    api.getMemory(activeId).then((context) => { setMemoryContext(context); setMemoryOpen(true); })
+      .catch((e) => setError(String(e.message ?? e)));
+  }, [activeId]);
+
+  const decideMemory = useCallback((id: string, decision: "approved" | "discarded") => {
+    if (!activeId) return;
+    api.decideMemory(activeId, id, decision).then(setMemoryContext)
+      .catch((e) => setError(String(e.message ?? e)));
+  }, [activeId]);
+
   const deleteConversation = useCallback(
     (id: string) => {
       if (id === activeId) newChat();
@@ -161,6 +174,8 @@ export default function App() {
   const [reminderInput, setReminderInput] = useState({ title: "", due_at: "" });
   const [reminderError, setReminderError] = useState<string | null>(null);
   const [remindersOpen, setRemindersOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memoryContext, setMemoryContext] = useState<MemoryContext | null>(null);
 
   /** Build exact payload preview (model, message count) for the approval chip. */
   const openApproval = useCallback(
@@ -805,6 +820,9 @@ export default function App() {
           <button type="button" className={`web-btn ${webEnabled ? "on" : ""}`} onClick={openWeb} title={`Web search (${webConfigured ? "configured" : "not configured"})`}>
             {webEnabled ? "🌐 Web ON" : "🌐 Web OFF"}
           </button>
+          <button type="button" className="scope-btn" onClick={openMemory} disabled={!activeId} title="Review memory candidates">
+            Memory
+          </button>
           <button type="button" className="scope-btn" onClick={() => setRemindersOpen(true)} title="Reminders">
             Reminders
           </button>
@@ -985,6 +1003,9 @@ export default function App() {
               </div>
             </div>
           </div>
+        )}
+        {memoryOpen && memoryContext && (
+          <MemoryPanel context={memoryContext} onDecision={decideMemory} onClose={() => setMemoryOpen(false)} />
         )}
         {remindersOpen && (
           <div className="modal-overlay" onClick={() => setRemindersOpen(false)}>

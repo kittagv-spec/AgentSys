@@ -362,6 +362,32 @@ body {
   flex-wrap: wrap;
 }
 
+.memory-summary {
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  color: var(--text-dim);
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.memory-candidate {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  margin: 8px 0;
+  background: var(--bg-elevated);
+}
+
+.memory-candidate p { margin: 4px 0 0; color: var(--text-dim); }
+
 .settings-row {
   display: flex;
   justify-content: space-between;
