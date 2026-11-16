@@ -30,10 +30,12 @@ New-Item -ItemType Directory -Path $startMenu -Force | Out-Null
 $shell = New-Object -ComObject WScript.Shell
 
 $desktop = Join-Path ([Environment]::GetFolderPath("Desktop")) "AgentSys.lnk"
+$shellIcon = Join-Path $InstallDir "app\desktop\AgentSysDesktop\AgentSysDesktop.exe,0"
 $shortcut = $shell.CreateShortcut($desktop)
 $shortcut.TargetPath = Join-Path $InstallDir "AgentSysStart.bat"
 $shortcut.WorkingDirectory = $InstallDir
 $shortcut.Description = "AgentSys local AI assistant"
+$shortcut.IconLocation = $shellIcon
 $shortcut.Save()
 
 $start = Join-Path $startMenu "AgentSys.lnk"
@@ -41,6 +43,7 @@ $shortcut = $shell.CreateShortcut($start)
 $shortcut.TargetPath = Join-Path $InstallDir "AgentSysStart.bat"
 $shortcut.WorkingDirectory = $InstallDir
 $shortcut.Description = "AgentSys local AI assistant"
+$shortcut.IconLocation = $shellIcon
 $shortcut.Save()
 
 # Add/Remove Programs entry (per-user, no admin required).

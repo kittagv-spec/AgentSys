@@ -10,6 +10,8 @@ OutFile "..\dist\AgentSys-${VERSION}-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\AgentSys"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
+Icon "..\assets\icon.ico"
+UninstallIcon "..\assets\icon.ico"
 
 Page directory
 Page instfiles
