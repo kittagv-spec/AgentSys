@@ -502,3 +502,7 @@ Host acceptance + Phases 6/7 + release 0.1.7 verification pass - 2026-11-16
 - Test-count discrepancy: the user reported "93 passed"; actual current suite = 104/104 on Python 3.12 AND 3.13. Treat 93 as a stale/mid-development count; the suite now passes with zero failures. (Suite grew 102 -> 104 with the Phase 6/7 tests minus any consolidations.)
 - Housekeeping: Word lockfile pattern (~$*) gitignored.
 
+Task routing note - 2026-11-16
+- Sandbox acceptance for 0.1.7 (install, 0.1.6->0.1.7 upgrade, offline runtime, shutdown, data preservation): DEFERRED by user until ALL phases are complete. User-owned; do not request or attempt until then. Same pattern as the other user-owned gates.
+- ACL root-cause: user reports COMPLETED (2026-11-16). No artifact or culprit identity recorded in the repo; recorded as completed per user report. If the culprit process name becomes known, append it here for the record. .pytest-tmp is trusted for now per user's completion; monitor on recurrence.
+
