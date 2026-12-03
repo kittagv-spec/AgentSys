@@ -106,22 +106,29 @@ export const api = {
       body: JSON.stringify({ message_id: messageId }),
     }).then((r) => jsonOrThrow<{ ok: boolean }>(r)),
 
-  getScope: (): Promise<{ roots: string[] }> =>
-    apiFetch(`${API_BASE}/api/scope`).then((r) => jsonOrThrow<{ roots: string[] }>(r)),
+  getScope: (): Promise<{ roots: string[]; write_mode?: "off" | "approve" | "auto" }> =>
+    apiFetch(`${API_BASE}/api/scope`).then((r) => jsonOrThrow<{ roots: string[]; write_mode?: "off" | "approve" | "auto" }>(r)),
 
   addScopeRoot: (path: string): Promise<{ roots: string[] }> =>
     apiFetch(`${API_BASE}/api/scope`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path }),
-    }).then((r) => jsonOrThrow<{ roots: string[] }>(r)),
+    }).then((r) => jsonOrThrow<{ roots: string[]; write_mode?: "off" | "approve" | "auto" }>(r)),
+
+  setScopeWriteMode: (mode: "off" | "approve" | "auto"): Promise<{ ok: boolean; write_mode: "off" | "approve" | "auto" }> =>
+    apiFetch(`${API_BASE}/api/scope/write-mode`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode }),
+    }).then((r) => jsonOrThrow<{ ok: boolean; write_mode: "off" | "approve" | "auto" }>(r)),
 
   removeScopeRoot: (path: string): Promise<{ roots: string[] }> =>
     apiFetch(`${API_BASE}/api/scope`, {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path }),
-    }).then((r) => jsonOrThrow<{ roots: string[] }>(r)),
+    }).then((r) => jsonOrThrow<{ roots: string[]; write_mode?: "off" | "approve" | "auto" }>(r)),
 
   listIngestSources: (): Promise<{ sources: Array<{
     id: string;
@@ -266,9 +273,59 @@ export const api = {
       body: JSON.stringify(policy),
     }).then((r) => jsonOrThrow(r)),
 
-  /** India-market workspace (Phase 9 scaffold): honest NOT CONFIGURED state. */
-  marketStatus: (): Promise<{ configured: boolean; message: string; open_items: string[]; note: string }> =>
-    apiFetch(`${API_BASE}/api/markets/status`).then((r) => jsonOrThrow(r)),
+  /** India-market workspace (MKT V1: Yahoo → Bharat → NSE; indices + watchlist). */
+  marketStatus: (): Promise<{
+    configured: boolean;
+    source_name: string | null;
+    message: string;
+    open_items: string[];
+    note: string;
+    refresh_interval_min: number;
+    market_session_open: boolean;
+    watchlist: string[];
+    provider_order: string[];
+    v1_features: string[];
+    deferred_features: string[];
+  }> => apiFetch(`${API_BASE}/api/markets/status`).then((r) => jsonOrThrow(r)),
+
+  marketConfig: (body: { provider?: string; refresh_interval_min?: number }): Promise<unknown> =>
+    apiFetch(`${API_BASE}/api/markets/config`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }).then((r) => jsonOrThrow(r)),
+
+  marketTest: (): Promise<{ ok: boolean; provider: string; error?: string | null }> =>
+    apiFetch(`${API_BASE}/api/markets/test`, { method: "POST" }).then((r) => jsonOrThrow(r)),
+
+  marketIndices: (): Promise<{ data: Array<{
+    symbol: string; index?: string; name: string; last: number | null;
+    freshness: string; source: string; as_of: string; currency?: string;
+  }>; source?: string }> =>
+    apiFetch(`${API_BASE}/api/markets/indices`).then((r) => jsonOrThrow(r)),
+
+  marketQuotes: (symbols?: string[]): Promise<{ data: Array<{
+    symbol: string; name: string; last: number | null; freshness: string;
+    source: string; as_of: string; error?: string;
+  }> }> => {
+    const q = symbols?.length ? `?symbols=${encodeURIComponent(symbols.join(","))}` : "";
+    return apiFetch(`${API_BASE}/api/markets/quotes${q}`).then((r) => jsonOrThrow(r));
+  },
+
+  marketWatchlist: (): Promise<{ symbols: string[] }> =>
+    apiFetch(`${API_BASE}/api/markets/watchlist`).then((r) => jsonOrThrow(r)),
+
+  marketWatchlistAdd: (symbol: string): Promise<{ symbols: string[] }> =>
+    apiFetch(`${API_BASE}/api/markets/watchlist`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ symbol }),
+    }).then((r) => jsonOrThrow(r)),
+
+  marketWatchlistRemove: (symbol: string): Promise<{ symbols: string[] }> =>
+    apiFetch(`${API_BASE}/api/markets/watchlist/${encodeURIComponent(symbol)}`, {
+      method: "DELETE",
+    }).then((r) => jsonOrThrow(r)),
 
   /** Reminders (ADR-008). */
   listReminders: (): Promise<{ reminders: Array<{
@@ -437,6 +494,13 @@ export const api = {
       onToolEnd: (name: string, ok: boolean, summary: string, durationMs: number) => void;
       onDone?: (stats: Record<string, unknown>) => void;
       onError?: (detail: string) => void;
+      onFileApproval?: (approval: {
+        approval_id: string;
+        operation: string;
+        arguments: Record<string, unknown>;
+        sha256: string;
+        expires_at: number;
+      }) => void;
       onApproval?: (approval: {
         approval_id: string;
         model: string;
@@ -488,6 +552,9 @@ export const api = {
               prompt?: string;
               expires_at?: number;
               adapter?: string;
+              operation?: string;
+              arguments?: Record<string, unknown>;
+              sha256?: string;
               user_message_id?: string;
             };
             if (event.type === "start") handlers.onStart?.(event as Record<string, unknown>);
@@ -499,6 +566,14 @@ export const api = {
                                  event.duration_ms ?? 0);
             else if (event.type === "done") handlers.onDone?.(event.stats ?? {});
             else if (event.type === "error") handlers.onError?.(event.detail ?? "Unknown error");
+            else if (event.type === "file_approval_required")
+              handlers.onFileApproval?.({
+                approval_id: String(event.approval_id ?? ""),
+                operation: String(event.operation ?? ""),
+                arguments: (event.arguments ?? {}) as Record<string, unknown>,
+                sha256: String(event.sha256 ?? ""),
+                expires_at: Number(event.expires_at ?? 0),
+              });
             else if (event.type === "approval_required")
               handlers.onApproval?.({
                 approval_id: String(event.approval_id ?? ""),

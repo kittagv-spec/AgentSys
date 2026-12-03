@@ -1,3 +1,11 @@
+function formatAgentHeaderTimestamp(ts?: number): string {
+  const d = ts ? new Date(ts * 1000) : new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  let h = d.getHours();
+  const ap = h >= 12 ? "PM" : "AM";
+  h = h % 12 || 12;
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(h)}:${p(d.getMinutes())}:${p(d.getSeconds())} ${ap}`;
+}
 import { useState } from "react";
 import type { Message, ToolStep } from "../types";
 import { Markdown } from "./Markdown";
@@ -111,7 +119,16 @@ export function MessageList({
       {messages.map((m) => (
         <div key={m.id} className={`msg ${m.role}`}>
           {m.role === "assistant" && <ToolChips steps={m.steps} />}
-          <div className="msg-body">
+          {m.role === "assistant" && (
+            <div className="msg-head agent-response-head">
+              <span className="agent-badge-label">AGENT</span>
+              <span className="agent-badge-model">
+                ({m.model || "local"} {m.stats?.cloud ? `(Cloud: ${m.stats?.adapter || "provider"})` : "(Ollama discovered)"})
+              </span>
+              <span className="agent-badge-time">{formatAgentHeaderTimestamp(m.created_at)}</span>
+            </div>
+          )}
+              <div className="msg-body">
             {m.role === "assistant" ? <Markdown text={m.content} /> : m.content}
             {m.content && <CopyButton text={m.content} />}
             {m.role === "assistant" && onRegenerate && !streaming && lastAssistant?.id === m.id && (

@@ -27,16 +27,26 @@ def _embed(texts: list[str]) -> list[list[float]]:
     return asyncio.run(main.client.embed(texts))
 
 
-def run_search(query: str, mode: str = "smart", limit: int = 8,
-               doc_kinds: list[str] | None = None) -> str:
-    """Search the indexed knowledge base and return a compact citation list."""
+def run_search(args: dict[str, Any]) -> str:
+    """Search the indexed knowledge base and return a compact citation list.
+
+    Registered as a ToolContract whose ``run`` receives the validated args
+    dict (see ``run_manager.run_sync_tool``), so unpack it here.
+    """
+    query = str(args.get("query", "")).strip()
+    mode = str(args.get("mode", "smart"))
+    try:
+        limit = int(args.get("limit", 8))
+    except (TypeError, ValueError):
+        limit = 8
+    doc_kinds = args.get("doc_kinds")
     store = _resolve_store()
     forced = None
     if mode in ("off", "smart", "always"):
         forced = RetrievalMode(mode)
     filters: dict[str, Any] = {}
-    if doc_kinds:
-        filters["doc_kinds"] = list(doc_kinds)
+    if isinstance(doc_kinds, list) and doc_kinds:
+        filters["doc_kinds"] = [str(k) for k in doc_kinds]
     result = search(store, query, mode=forced, limit=max(1, min(limit, 25)),
                     filters=filters, embed=_embed)
     if result.abstained:

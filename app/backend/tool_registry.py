@@ -263,6 +263,27 @@ def _register_file_tools() -> None:
             idempotent=False,
             owner="agentsys.tools.files.write",
         ))
+        register(make_tool(
+            name="update_text_file",
+            version="1",
+            description="Update UTF-8 text inside the approved scope (replace snippet or append); approval required.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "File path."},
+                    "old_text": {"type": "string", "description": "Exact existing snippet to replace."},
+                    "new_text": {"type": "string", "description": "Replacement or appended text."},
+                    "mode": {"type": "string", "enum": ["replace", "append"]},
+                },
+                "required": ["path", "new_text"],
+            },
+            run=file_actions.run_update_text_file,
+            risk=RiskTier.ELEVATED,
+            side_effect=SideEffect.WRITE,
+            scopes=("path",),
+            idempotent=False,
+            owner="agentsys.tools.files.write",
+        ))
     except Exception:  # pragma: no cover
         pass
 

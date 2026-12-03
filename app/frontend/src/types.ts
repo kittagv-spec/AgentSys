@@ -65,6 +65,7 @@ export interface ModelInfo {
 }
 
 export interface Health {
+  version?: string;
   ok: boolean;
   ollama: boolean;
   ollama_version: string | null;

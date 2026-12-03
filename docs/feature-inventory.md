@@ -4,6 +4,22 @@
 
 Purpose: an accurate distinction between implemented, partially implemented, planned, and untested features before any release-readiness claim.
 
+> **2026-11-16 update (supersedes the phase-status lines below, not the per-feature evidence rows):**
+> Current source is **0.1.8-pre (schema v8)**. Phases 6 (memory), 7 (approved file actions), 8
+> (allowlist/source attribution), 9 (cloud escalation), and 10 (backup/restore validation) are all
+> **implemented in source and test-verified**: full suite **173 passed / 22 named-gap skips** on
+> Python 3.12 and 3.13. Phase 9 adds: unified `ModelRouter` (`app/backend/router.py`; local-first
+> default, manual override wins, monthly-budget gate, cloud target-share policy), per-request usage
+> metering (`usage_events` table, migration v8; cost figures are labelled ESTIMATES), the key
+> facility (`/api/keys` GET/POST/DELETE via Windows Credential Manager CredWriteW/CredDeleteW —
+> secrets never echoed), and the India-market scaffold (`app/backend/market.py` +
+> `/api/markets/status|quotes`: reports NOT CONFIGURED, fails closed, never fabricates prices —
+> blocked on the user's NSE-vs-vendor decision). Settings UI gained Cloud keys, Cloud routing, and
+> Markets sections. A 56-requirement acceptance suite (`app/backend/test_need1_acceptance.py`,
+> requirement-ID-mapped) plus an honest coverage matrix (`docs/phase0/needs1-coverage-matrix.md`)
+> now document ground truth: ✅30 🟡14 ❌12 of 56. Release 0.1.8 (first with the app icon set,
+> `assets/`) is being rebuilt from this state.
+
 ## 1. Implemented and tested
 
 | Feature | Source | Evidence |

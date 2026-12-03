@@ -29,8 +29,8 @@ CHAT-01 ✅ (full chat UI, streaming, history) · CHAT-02 ✅ (provider + policy
 | DOC-06 Precise citations + open source | 🟡 | Path + heading metadata returned; no clickable open-in-file action |
 | DOC-07 Pause/rescan/status/remove | ✅ | Ingestion pause + status totals + source removal |
 
-## Section 4 — India markets (MKT): ❌ **ALL ABSENT — largest open Need1 area**
-MKT-01..05: no market module exists (verified: zero app-code hits for nifty/sensex/FII/DII/portfolio/watchlist). Static-audit hits were auditor self-contamination. Blocked on user decisions: NSE interface vs authorised vendor, licensing, refresh policy. Scaffold (explicit no-provider, no-fabrication) added 2026-11-16.
+## Section 4 — India markets (MKT): 🟡 **V1 partial (2026-11-16)**
+Decisions locked: provider order Yahoo → Bharat → NSE; V1 = indices (NIFTY/SENSEX) + watchlist; refresh any time; live only 09:15–15:15 IST; Yahoo always labelled delayed. Implemented: `app/backend/market.py` + `/api/markets/*` + Settings Markets UI. Bharat/NSE fail closed until keys/official access. Deferred: sectors, FII/DII, portfolio, news/research, price alerts.
 
 ## Section 5 — Internet (NET)
 NET-01 ✅ (Web switch default OFF, enforced at tool layer) · NET-02 ✅ (allowlist + connectivity test) · NET-03 ✅ (offline runtime verified in Sandbox)

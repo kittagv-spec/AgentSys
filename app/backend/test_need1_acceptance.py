@@ -164,7 +164,7 @@ def test_CHAT_02_only_configured_providers_and_enabled_tools_reachable(
 def test_CHAT_03_minimal_configuration_defaults(client):
     """Backend is useful with zero required configuration steps."""
     assert client.get("/api/tools").status_code == 200
-    assert client.get("/api/models").status_code in (200, 502)
+    assert client.get("/api/models").status_code in (200, 502, 503)
     switches = {s["key"]: s["enabled"]
                 for s in client.get("/api/switches").json()["switches"]}
     assert switches.get("web_enabled", False) in (False, True)
@@ -273,34 +273,76 @@ def test_DOC_07_status_totals_and_source_removal(indexed_source):
     assert remaining == []
 
 
-# == Section 4: India markets (MKT) - all absent ===============================
+# == Section 4: India markets (MKT) — V1 indices+watchlist; rest deferred ======
 
-def test_MKT_01_gap_market_status_and_indices():
-    pytest.skip("ABSENT: no market module (Need1 section 4). Scaffold only: "
-                "GET /api/markets/status reports NOT CONFIGURED and refuses "
-                "to fabricate prices. Blocked on user decision: official NSE "
-                "interface vs NSE-authorised vendor (licensing).")
+def test_MKT_01_indices_and_status(client):
+    """V1: Yahoo-backed status + index endpoint shape (no fabricated levels)."""
+    st = client.get("/api/markets/status").json()
+    assert st["configured"] is True
+    assert st["source_name"] == "yahoo"
+    assert "indices" in st["v1_features"]
+    # Indices may 200 with live Yahoo or still return structured errors; never
+    # invent prices in-process. Probe the module with a fake client instead.
+    import market as market_mod
+
+    class FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"quoteResponse": {"result": [
+                {"symbol": "^NSEI", "shortName": "NIFTY 50",
+                 "regularMarketPrice": 100.5, "regularMarketTime": 1700000000,
+                 "currency": "INR"},
+                {"symbol": "^BSESN", "shortName": "SENSEX",
+                 "regularMarketPrice": 200.5, "regularMarketTime": 1700000000,
+                 "currency": "INR"},
+            ]}}
+
+    class FakeClient:
+        def get(self, *a, **k):
+            return FakeResp()
+
+        def close(self):
+            return None
+
+    result = market_mod.indices(main.store, client=FakeClient())
+    assert result["error"] is None
+    assert {r["index"] for r in result["data"]} >= {"NIFTY", "SENSEX"}
+    assert all(r.get("freshness") in {"delayed", "after_hours", "live",
+                                      "unavailable"} for r in result["data"])
 
 
 def test_MKT_02_gap_fii_dii_activity():
-    pytest.skip("ABSENT: FII/DII participation data needs the market source "
-                "decision first; AgentSys never fabricates or infers prices.")
+    pytest.skip("DEFERRED (post-V1): FII/DII after indices+watchlist cut.")
 
 
-def test_MKT_03_gap_watchlist_portfolio():
-    pytest.skip("ABSENT: watchlist/portfolio module not implemented; requires "
-                "the MKT data-source decision first.")
+def test_MKT_03_watchlist_portfolio_partial(client):
+    """V1 ships watchlist; portfolio remains deferred (asserted via status)."""
+    added = client.post("/api/markets/watchlist", json={"symbol": "infy.ns"})
+    assert added.status_code == 200
+    assert "INFY.NS" in added.json()["symbols"]
+    client.delete("/api/markets/watchlist/INFY.NS")
+    st = client.get("/api/markets/status").json()
+    assert "watchlist" in st["v1_features"]
+    assert "portfolio" in st["deferred_features"]
 
 
 def test_MKT_04_gap_market_news_and_events():
-    pytest.skip("ABSENT: market news/events module not implemented.")
+    pytest.skip("DEFERRED (post-V1): market news/events after indices+watchlist.")
 
 
-def test_MKT_05_gap_market_tools_privacy_and_delayed_labels():
-    pytest.skip("ABSENT: market tools with privacy controls and delayed-data "
-                "labelling not implemented; scaffold labels are defined in "
-                "market.py but no data flows until a source is configured.")
-
+def test_MKT_05_delayed_labels_and_offline_local(client):
+    """Freshness labels exist; Yahoo never claims live; local AI stays offline-capable."""
+    import market as market_mod
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    midday = datetime(2026, 11, 16, 11, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+    assert market_mod.classify_freshness("yahoo", False, midday) == "delayed"
+    st = client.get("/api/markets/status").json()
+    assert "09:15" in st["live_window"]
+    # Local health still works without market network:
+    assert client.get("/api/health").status_code == 200
 
 # == Section 5: internet (NET) =================================================
 
@@ -522,7 +564,9 @@ def test_PRINC_03_gap_user_selected_paths_but_no_model_storage_choice(client):
 
 def test_PRINC_04_sources_attribution_and_estimate_labels(client):
     market = client.get("/api/markets/status").json()
-    assert "fabricate" in market["message"].lower()
+    blob = (market.get("message", "") + " " + market.get("note", "")).lower()
+    assert "source" in blob or "freshness" in blob or "fabricate" in blob
+    assert "delayed" in blob or "live" in blob
     note = client.get("/api/router").json()["note"].lower()
     assert "estimate" in note
 

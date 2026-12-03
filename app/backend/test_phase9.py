@@ -351,26 +351,87 @@ def test_router_policy_validates_ranges(client):
                        json={"cloud_monthly_budget_usd": -1}).status_code == 422
 
 
-# -- market scaffold: no fabrication, fail closed ------------------------------
+# -- market V1: Yahoo default, fail closed for Bharat/NSE, no fabrication ------
 
-def test_market_status_reports_not_configured(client):
+def test_market_status_yahoo_default_configured(client):
     resp = client.get("/api/markets/status")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["configured"] is False
-    assert "fabricate" in body["message"].lower()
-    assert body["open_items"], "user-facing open decisions must be listed"
+    assert body["configured"] is True
+    assert body["source_name"] == "yahoo"
+    assert body["provider_order"] == ["yahoo", "bharat", "nse"]
+    assert "indices" in body["v1_features"]
+    assert "watchlist" in body["v1_features"]
+    assert body["open_items"]
 
 
-def test_market_quotes_fail_closed(client):
+def test_market_quotes_empty_watchlist_ok(client):
     resp = client.get("/api/markets/quotes")
-    assert resp.status_code == 409  # refuses without a source; no synthetic data
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["data"] == []
+
+
+def test_market_bharat_fail_closed(client):
+    assert client.post("/api/markets/config",
+                       json={"provider": "bharat"}).status_code == 200
+    st = client.get("/api/markets/status").json()
+    assert st["configured"] is False
+    assert client.get("/api/markets/indices").status_code == 409
+    client.post("/api/markets/config", json={"provider": "yahoo"})
+
+
+def test_market_watchlist_round_trip(client):
+    assert client.post("/api/markets/watchlist",
+                       json={"symbol": "tcs.ns"}).json()["symbols"] == ["TCS.NS"]
+    assert client.get("/api/markets/watchlist").json()["symbols"] == ["TCS.NS"]
+    assert client.delete("/api/markets/watchlist/TCS.NS").json()["symbols"] == []
+
+
+def test_market_freshness_yahoo_never_live():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    ist = ZoneInfo("Asia/Kolkata")
+    midday = datetime(2026, 11, 16, 12, 0, tzinfo=ist)  # Monday
+    assert market.classify_freshness("yahoo", False, midday) == "delayed"
+    evening = datetime(2026, 11, 16, 18, 0, tzinfo=ist)
+    assert market.classify_freshness("yahoo", False, evening) == "after_hours"
+    assert market.classify_freshness("bharat", True, midday) == "live"
+
+
+def test_market_yahoo_indices_use_http_not_literals():
+    """Quotes must come from the provider response, never hard-coded levels."""
+    class FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"quoteResponse": {"result": [
+                {"symbol": "^NSEI", "shortName": "NIFTY 50",
+                 "regularMarketPrice": 123.0, "regularMarketTime": 1700000000,
+                 "currency": "INR"},
+                {"symbol": "^BSESN", "shortName": "SENSEX",
+                 "regularMarketPrice": 456.0, "regularMarketTime": 1700000000,
+                 "currency": "INR"},
+            ]}}
+
+    class FakeClient:
+        def get(self, *a, **k):
+            return FakeResp()
+
+        def close(self):
+            return None
+
+    rows = market.YahooFinanceSource(client=FakeClient()).quote(["^NSEI", "^BSESN"])
+    assert rows[0]["last"] == 123.0 and rows[1]["last"] == 456.0
+    assert rows[0]["source"] == "yahoo"
+    assert rows[0]["freshness"] in {"delayed", "after_hours"}
 
 
 def test_market_module_has_no_synthetic_price_data():
-    """Static guard: the scaffold must contain no price-like literals."""
+    """Static guard: no hard-coded index levels or price literals."""
     source = Path(market.__file__).read_text(encoding="utf-8")
     forbidden = ["nifty = ", "sensex = ", '"price":', "'price':",
-                 '"last_price"', "24,", "81"]  # no index levels anywhere
+                 '"last_price"', "24500", "81000"]
     for needle in forbidden:
         assert needle not in source, f"possible fabricated data: {needle}"

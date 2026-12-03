@@ -272,12 +272,18 @@ class RunManager:
                 ok=False, decision=Decision.DENY, error_class=error,
                 blocked=True)
 
-        sm.transition(RunState.AWAITING_POLICY, reason="approved")
+        # AWAITING_APPROVAL -> EXECUTING -> OBSERVING -> terminal, mirroring the
+        # edges execute_plan uses (AWAITING_POLICY -> COMPLETE is not legal).
+        sm.transition(RunState.EXECUTING, reason="approved")
         step = PlanStep(tool=approval["tool"], args=approval["args"],
                         note="approved step")
         outcome = self._execute_step(run_id, sm, approval["step_index"], step,
                                      runner, token, approval_id=approval_id)
-        sm.transition(RunState.COMPLETE, reason="approved step complete")
+        sm.transition(RunState.OBSERVING, reason="result captured")
+        if outcome.ok:
+            sm.transition(RunState.COMPLETE, reason="approved step complete")
+        else:
+            sm.transition(RunState.FAILED, reason="approved step failed")
         return sm.state(), outcome
 
     def deny_approval(self, run_id: str, approval_id: str,
@@ -365,6 +371,11 @@ class RunManager:
                     if state in (RunState.RECEIVED, RunState.REPLANNING,
                                  RunState.AWAITING_POLICY):
                         sm.transition(RunState.PLANNING,
+                                      reason="interrupted; resumable")
+                    elif state is RunState.VALIDATING:
+                        # VALIDATING -> OBSERVING is not a legal edge; route
+                        # back through ANSWERING so the run can re-validate.
+                        sm.transition(RunState.ANSWERING,
                                       reason="interrupted; resumable")
                     else:
                         sm.transition(RunState.OBSERVING,

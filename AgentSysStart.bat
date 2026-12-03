@@ -2,6 +2,8 @@
 setlocal
 title AgentSys
 
+rem Resolve the desktop shell relative to this script so the same file works
+rem from dist\AgentSys-<ver>\ and from the installed %LOCALAPPDATA% location.
 set "APP_EXE=%~dp0app\desktop\AgentSysDesktop\AgentSysDesktop.exe"
 
 if not exist "%APP_EXE%" (

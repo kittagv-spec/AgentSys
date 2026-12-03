@@ -53,6 +53,9 @@ async def _lifespan(application: FastAPI):
 
 app = FastAPI(title="AgentSys", version=os.environ.get("AGENTSYS_VERSION", "0.1.0-dev"), lifespan=_lifespan)
 
+from file_approval_api import router as file_approval_router, propose as propose_file_approval
+app.include_router(file_approval_router)
+
 logger = logging.getLogger("agentsys")
 if not logger.handlers:
     _handler = logging.StreamHandler()
@@ -223,7 +226,7 @@ def sse(event: dict[str, Any]) -> str:
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
     version = await client.version()
-    return {"ok": True, "ollama": version is not None, "ollama_version": version,
+    return {"ok": True, "version": app.version, "ollama": version is not None, "ollama_version": version,
             "base_url": client.base_url}
 
 
@@ -519,7 +522,7 @@ async def chat(body: ChatIn) -> StreamingResponse:
                 store.add_message(body.conversation_id, "assistant", "".join(parts),
                                   model=body.model, stats=stats)
             yield sse({"type": "error", "detail": str(exc)})
-        except Exception as exc:  # noqa: BLE001 — surfaced to the UI as a generic failure
+        except Exception as exc:  # noqa: BLE001 â€” surfaced to the UI as a generic failure
             yield sse({"type": "error", "detail": f"Unexpected backend error: {exc}"})
 
     return StreamingResponse(stream(), media_type="text/event-stream",
@@ -638,15 +641,15 @@ async def reminders_ics() -> Response:
 # The UI is served independently (AgentSysStart.bat runs a static file server on
 # port 8176 against app/frontend/dist), so this backend exposes the API only.
 
-# -- agent loop (read-only tools, deterministic — ADR-004) ----------------------
+# -- agent loop (read-only tools, deterministic â€” ADR-004) ----------------------
 #
 # phi4-mini's Ollama template renders tool definitions only from a system
 # message field, so the native `tools` API parameter is silently ignored for
 # this model (verified against Ollama 0.40.16). The agent loop therefore uses a
-# prompted JSON tool protocol — the same approach as the Phase 0 benchmark,
+# prompted JSON tool protocol â€” the same approach as the Phase 0 benchmark,
 # which measured 100% JSON validity and tool selection for phi4-mini.
 
-from tools import (TOOLS, ToolError, allowed_roots, execute, ollama_tool_specs,
+from tools import (TOOLS, FILE_WRITE_TOOLS, ToolError, allowed_roots, execute, ollama_tool_specs,
                    requires_approval, add_root, remove_root)
 from web_tools import (WEB_TOOLS as WEB_TOOLS_SPEC, web_configured,
                         execute as web_execute, allowed_domains)
@@ -694,8 +697,10 @@ _TOOL_HINTS = re.compile(
     r"(?i)\b(time|date|today|current|now|day\b|file|files|folder|folders|"
     r"director(y|ies)|dir\b|read|opens?\b|lists?\b|contents?|size|sizes|"
     r"count|how many|scan|find\b|show\b|check\b|summarize|summary|"
+    r"write|writes?|writing|create|creates?|creating|update|updates?|updating|"
+    r"edit|edits?|editing|modify|modifies|modifying|append|save|replace|patch|"
     r"tools?\b|paths?\b|\.[a-z]{2,4}\b)")
-# Web-related hints — only consulted when the Web switch is ON.
+# Web-related hints â€” only consulted when the Web switch is ON.
 _WEB_HINTS = re.compile(
     r"(?i)\b(search|web|internet|online|browse|lookup|look up|"
     r"weather|news|price|prices|current events|headlines|"
@@ -716,9 +721,16 @@ class AgentIn(BaseModel):
     content: str = Field(min_length=1)
 
 
+def _get_file_write_mode() -> str:
+    mode = (store.get_setting("file_write_mode", "approve") or "approve").strip().lower()
+    return mode if mode in {"off", "approve", "auto"} else "approve"
+
+
+
 def _build_tool_system_prompt() -> str:
+    write_mode = _get_file_write_mode()
     lines = ["You are AgentSys, a local Windows assistant. You can call these tools:"]
-    for spec in ollama_tool_specs():
+    for spec in ollama_tool_specs(include_writes=(write_mode != "off")):
         fn = spec["function"]
         lines.append(f'- {fn["name"]}: {fn["description"]} '
                      f'Arguments JSON schema: {json.dumps(fn["parameters"])}')
@@ -758,13 +770,19 @@ def _build_tool_system_prompt() -> str:
             "access or a knowledge cutoff, and NEVER tell the user to look the answer "
             "up elsewhere: you have web tools for exactly this. Only reply directly "
             "without tools for questions you can fully answer without current data.")
+    file_caps = (
+        "listing a folder, reading, creating, writing, or updating a file in the approved folders"
+        if write_mode != "off"
+        else "listing a folder, reading a file in the approved scope"
+    )
     lines += [
-        "Call a tool ONLY when the request clearly needs it: current date/time, "
-        "listing a folder, reading a file in the approved scope"
+        f"Call a tool ONLY when the request clearly needs it: current date/time, {file_caps}"
         + (" or, as described above, current/external information via web_search"
            if web_enabled else "") + ". For greetings, "
         "small talk, opinions, or anything you already know, reply directly with "
         "normal prose and do NOT call any tool.",
+        "When updating part of an existing file in an approved folder, read it first if needed and use update_text_file; "
+        "when creating a new file or replacing whole content, use write_text_file.",
         "If a tool result reports an error (for example a path outside the approved "
         "folders), explain that limitation to the user in plain language.",
     ]
@@ -784,6 +802,8 @@ def _extract_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
         s = s.strip("`").strip()
         if s.lower().startswith("json"):
             s = s[4:].strip()
+    idx_t = s.find('{"tool"')
+    if 0 < idx_t < 240: s = s[idx_t:]
     if not s.startswith("{"):
         return None
     depth = 0
@@ -851,10 +871,21 @@ class ScopeIn(BaseModel):
     path: str = Field(min_length=1)
 
 
+class ScopeWriteModeIn(BaseModel):
+    mode: str = Field(pattern="^(off|approve|auto)$")
+
+
 @app.get("/api/scope")
 async def get_scope() -> dict[str, Any]:
-    """Which folders the file tools may read."""
-    return {"roots": [str(r) for r in allowed_roots()]}
+    """Which folders the file tools may access and active write mode."""
+    return {"roots": [str(r) for r in allowed_roots()], "write_mode": _get_file_write_mode()}
+
+
+@app.post("/api/scope/write-mode")
+async def set_scope_write_mode(body: ScopeWriteModeIn) -> dict[str, Any]:
+    store.set_setting("file_write_mode", body.mode)
+    return {"ok": True, "write_mode": _get_file_write_mode()}
+
 
 
 @app.post("/api/scope")
@@ -1209,23 +1240,81 @@ async def set_router_policy(body: RouterPolicyIn) -> dict[str, Any]:
     return await router_status()
 
 
+class MarketConfigIn(BaseModel):
+    provider: str | None = None
+    refresh_interval_min: int | None = Field(default=None, ge=1, le=120)
+
+
+class MarketWatchlistIn(BaseModel):
+    symbol: str = Field(min_length=1, max_length=32)
+
+
 @app.get("/api/markets/status")
 async def markets_status() -> dict[str, Any]:
-    """India-market workspace status (MKT scaffold).
+    """India-market workspace status (MKT-01..05).
 
-    Honest absence: with no configured source this reports NOT CONFIGURED.
-    AgentSys does not fabricate or infer market prices (Need1 section 4).
+    Yahoo is the V1 default (delayed, no key). Bharat/NSE fail closed until
+    ready. Never fabricates or infers prices (Need1 section 4).
     """
-    return market_module.status()
+    return market_module.status(store)
+
+
+@app.post("/api/markets/config")
+async def markets_config(body: MarketConfigIn) -> dict[str, Any]:
+    """Select provider (yahoo|bharat|nse) and refresh interval."""
+    try:
+        return market_module.configure(
+            store,
+            provider=body.provider,
+            refresh_interval_min=body.refresh_interval_min,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/markets/test")
+async def markets_test() -> dict[str, Any]:
+    """Connectivity probe for the selected provider."""
+    return market_module.test_connection(store)
+
+
+@app.get("/api/markets/indices")
+async def markets_indices() -> dict[str, Any]:
+    """NIFTY + SENSEX via the selected ready provider (Yahoo in V1)."""
+    result = market_module.indices(store)
+    if result.get("error") in {"not_configured", "provider_indices_unsupported"}:
+        raise HTTPException(status_code=409, detail=result["message"])
+    return result
 
 
 @app.get("/api/markets/quotes")
-async def markets_quotes() -> dict[str, Any]:
-    """Refuses without a configured source (fail closed; no synthetic data)."""
-    result = market_module.quotes()
-    if result.get("error") == "not_configured":
+async def markets_quotes(symbols: str | None = None) -> dict[str, Any]:
+    """Quotes for explicit symbols or the saved watchlist. Fail closed."""
+    wanted = [s.strip() for s in (symbols or "").split(",") if s.strip()] or None
+    result = market_module.quotes(store, symbols=wanted)
+    if result.get("error") in {"not_configured", "provider_quotes_unsupported"}:
         raise HTTPException(status_code=409, detail=result["message"])
     return result
+
+
+@app.get("/api/markets/watchlist")
+async def markets_watchlist_get() -> dict[str, Any]:
+    return {"symbols": market_module.get_watchlist(store)}
+
+
+@app.post("/api/markets/watchlist")
+async def markets_watchlist_add(body: MarketWatchlistIn) -> dict[str, Any]:
+    try:
+        symbols = market_module.add_watchlist_symbol(store, body.symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"symbols": symbols}
+
+
+@app.delete("/api/markets/watchlist/{symbol}")
+async def markets_watchlist_remove(symbol: str) -> dict[str, Any]:
+    symbols = market_module.remove_watchlist_symbol(store, symbol)
+    return {"symbols": symbols}
 
 
 @app.post("/api/agent")
@@ -1280,7 +1369,7 @@ async def agent(body: AgentIn) -> StreamingResponse:
                     if streamed == 0 and (lead.startswith("{") or lead.startswith("```")):
                         if chunk.get("done"):
                             final = chunk
-                        continue  # looks like a tool call — keep buffering
+                        continue  # looks like a tool call â€” keep buffering
                     if streamed == 0:
                         yield sse({"type": "delta", "content": joined})
                         streamed = len(joined)
@@ -1289,7 +1378,7 @@ async def agent(body: AgentIn) -> StreamingResponse:
                         streamed = len(joined)
                     if chunk.get("done"):
                         final = chunk
-                # reader exhausted without break — keep `final` from the done chunk
+                # reader exhausted without break â€” keep `final` from the done chunk
 
                 text = "".join(iter_parts)
                 call = _extract_tool_call(text) if iteration < MAX_AGENT_STEPS else None
@@ -1348,11 +1437,29 @@ async def agent(body: AgentIn) -> StreamingResponse:
                 elif name not in TOOLS and name not in WEB_TOOLS_SPEC:
                     # ADR-004: deny unknown tools without executing.
                     result, ok = f"Unknown tool '{name}'.", False
+                elif name in {"write_text_file", "create_file", "update_text_file"}:
+                    write_mode = _get_file_write_mode()
+                    if write_mode == "off":
+                        result, ok = ("File write tools are disabled: the file "
+                                      "write mode is set to 'off'."), False
+                    elif write_mode == "auto":
+                        result, ok = await asyncio.to_thread(execute, name, args)
+                    else:
+                        try:
+                            proposal = propose_file_approval(
+                                name, args, conversation_id=body.conversation_id)
+                        except (RuntimeError, ValueError) as exc:
+                            result, ok = f"Approval proposal rejected: {exc}", False
+                        else:
+                            yield sse({"type": "file_approval_required",
+                                       "approval_id": proposal.approval_id,
+                                       "operation": proposal.operation,
+                                       "arguments": proposal.arguments,
+                                       "sha256": proposal.digest,
+                                       "expires_at": proposal.expires_at})
+                            return
                 elif requires_approval(name) and not (
                         name in WEB_TOOLS_SPEC and web_enabled):
-                    # ADR-004 amendment rule (4): proposals outside the
-                    # read-only set and web-when-switch-on are denied until the
-                    # Phase 1 approval-chip UI exists.
                     result, ok = (
                         f"Tool '{name}' requires one-time user approval, which is "
                         "not yet available. Only read-only file tools and, with "
@@ -1413,7 +1520,7 @@ async def agent(body: AgentIn) -> StreamingResponse:
                 store.add_message(body.conversation_id, "assistant", "".join(parts),
                                   model=body.model, stats=stats_err)
             yield sse({"type": "error", "detail": str(exc)})
-        except Exception as exc:  # noqa: BLE001 — surfaced as a generic failure
+        except Exception as exc:  # noqa: BLE001 â€” surfaced as a generic failure
             yield sse({"type": "error", "detail": f"Unexpected backend error: {exc}"})
 
     return StreamingResponse(stream(), media_type="text/event-stream",
@@ -1697,7 +1804,7 @@ async def runtime_audit(run_id: str | None = None,
 
 @app.post("/api/runtime/recover")
 async def runtime_recover() -> dict[str, Any]:
-    """Apply crash-recovery rules to runs left mid-flight (Architecture §4.4)."""
+    """Apply crash-recovery rules to runs left mid-flight (Architecture Â§4.4)."""
     return {"recovered": runtime.recover()}
 
 
@@ -1721,7 +1828,7 @@ async def preview_file_action(body: FilePreviewIn) -> dict[str, Any]:
 # Folder picking reuses the scope approval flow (/api/scope). Scanning and
 # ingestion are bounded to approved roots; the scanner refuses reparse points
 # and size limits. Ingestion runs at below-normal priority and cooperatively
-# pauses while a run is generating (ADR-004 / Architecture §9).
+# pauses while a run is generating (ADR-004 / Architecture Â§9).
 
 class IngestSourceIn(BaseModel):
     path: str = Field(min_length=1)
@@ -1764,7 +1871,7 @@ async def delete_ingest_source(source_id: str) -> dict[str, Any]:
 
 @app.post("/api/ingest/sources/{source_id}/scan")
 async def scan_ingest_source(source_id: str) -> dict[str, Any]:
-    """Scan without indexing — returns what would change."""
+    """Scan without indexing â€” returns what would change."""
     isx = _ingestion_store()
     src = isx.get_source(source_id)
     if src is None:
@@ -1841,3 +1948,4 @@ def main() -> None:  # pragma: no cover - convenience launcher
 
 if __name__ == "__main__":  # pragma: no cover
     main()
+

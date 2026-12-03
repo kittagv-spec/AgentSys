@@ -137,6 +137,7 @@ $BackendArgs = @(
     "--collect-all", "plyer",
     "--collect-all", "pypdf",
     "--collect-all", "docx",
+    "--collect-all", "tzdata",
     "--hidden-import", "uvicorn.logging",
     "--hidden-import", "uvicorn.loops.auto",
     "--hidden-import", "uvicorn.protocols.http.auto",

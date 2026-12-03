@@ -6,6 +6,7 @@ import { Composer } from "./components/Composer";
 import { MessageList } from "./components/MessageList";
 import { ActivityTimeline } from "./components/ActivityTimeline";
 import { MemoryPanel } from "./components/MemoryPanel";
+import { FileWriteApprovals } from './FileWriteApprovals';
 
 /** Prefer the ADR-003 interim selection, else the first installed local model. */
 function defaultModel(models: ModelInfo[]): ModelInfo | null {
@@ -27,6 +28,9 @@ export default function App() {
   const [geminiModels, setGeminiModels] = useState<string[]>([]);
   const [model, setModel] = useState<string>("");
   const [ollamaVersion, setOllamaVersion] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string>("0.1.13");
+  const [fileQueueOpen, setFileQueueOpen] = useState(false);
+  const [pendingFileApprovals, setPendingFileApprovals] = useState(0);
   const [streaming, setStreaming] = useState(false);
   const [diagnostics, setDiagnostics] = useState<{
     free_ram_mb: number;
@@ -53,9 +57,15 @@ export default function App() {
   // Initial load: health + models + conversations.
   useEffect(() => {
     refreshConversations();
+    api.getScope()
+      .then((s) => {
+        setScopeRoots(s.roots ?? []);
+        if (s.write_mode) setFileWriteMode(s.write_mode);
+      })
+      .catch(() => undefined);
     api
       .health()
-      .then((h) => setOllamaVersion(h.ollama ? h.ollama_version : null))
+      .then((h) => { setOllamaVersion(h.ollama ? h.ollama_version : null); if (h.version) setAppVersion(h.version); })
       .catch(() => setOllamaVersion(null));
     api
       .models()
@@ -83,6 +93,11 @@ export default function App() {
         const done = r.settings.some((s) => s.key === "first_run_completed" && s.value);
         const ka = r.settings.find((s) => s.key === "ollama_keep_alive")?.value;
         const pp = r.settings.find((s) => s.key === "ollama_prompt_prefix")?.value;
+        const th = r.settings.find((s) => s.key === "theme")?.value;
+        if (th === "light" || th === "dark") {
+          setTheme(th);
+          localStorage.setItem("agentsys_theme", th);
+        }
         if (ka) setKeepAlive(ka);
         if (typeof pp === "string") setPromptPrefix(pp);
         if (!done) setFirstRunOpen(true);
@@ -374,6 +389,9 @@ export default function App() {
                 setMessages((prev) => prev.map((m) =>
                   m.id === tempAssistantId ? { ...m, created_at: Date.now() / 1000, stats: stats as Message["stats"], steps: (stats as any)?.steps ?? [...stepsRef.current] } : m)),
               onError: (detail) => setError(detail),
+              onFileApproval: () => {
+                setFileQueueOpen(true);
+              },
               onApproval: (approval) => {
                 setApprovalExpiresAt(approval.expires_at);
                 openApproval(approval.model, approval.prompt, "agent-cloud", approval.approval_id, approval.adapter);
@@ -389,6 +407,12 @@ export default function App() {
           setStreaming(false);
           abortRef.current = null;
           refreshConversations();
+    api.getScope()
+      .then((s) => {
+        setScopeRoots(s.roots ?? []);
+        if (s.write_mode) setFileWriteMode(s.write_mode);
+      })
+      .catch(() => undefined);
           if (conversationId) api.getConversation(conversationId).then((r) => setMessages(r.messages)).catch(() => undefined);
         });
     },
@@ -444,6 +468,12 @@ export default function App() {
           const conv = await api.getConversation(activeId);
           setMessages(conv.messages);
           refreshConversations();
+    api.getScope()
+      .then((s) => {
+        setScopeRoots(s.roots ?? []);
+        if (s.write_mode) setFileWriteMode(s.write_mode);
+      })
+      .catch(() => undefined);
         } else {
           setError(res.error ?? "Cloud approval failed.");
         }
@@ -469,6 +499,12 @@ export default function App() {
         const conv = await api.getConversation(cid);
         setMessages(conv.messages);
         refreshConversations();
+    api.getScope()
+      .then((s) => {
+        setScopeRoots(s.roots ?? []);
+        if (s.write_mode) setFileWriteMode(s.write_mode);
+      })
+      .catch(() => undefined);
       } else {
         setError(res.error ?? "Cloud chat rejected by backend.");
       }
@@ -526,6 +562,10 @@ export default function App() {
   // -- first-run wizard ---------------------------------------------------
   const [firstRunOpen, setFirstRunOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [theme, setTheme] = useState<"dark" | "light">(() =>
+    localStorage.getItem("agentsys_theme") === "light" ? "light" : "dark"
+  );
+  const [fileWriteMode, setFileWriteMode] = useState<"off" | "approve" | "auto">("approve");
   const [tokenCopied, setTokenCopied] = useState(false);
   const [keepAlive, setKeepAlive] = useState("30m");
   const [promptPrefix, setPromptPrefix] = useState("");
@@ -580,27 +620,6 @@ export default function App() {
       .finally(() => setRuntimeBusy(false));
   }, [refreshRuns, refreshRunDetail, runtimeDetail]);
 
-  useEffect(() => {
-    if (!settingsOpen) return;
-    api.listCloudApprovals(20)
-      .then((r) => { setApprovals(r.approvals); setApprovalsError(null); })
-      .catch((e) => setApprovalsError(String(e.message ?? e)));
-    // Phase 9: key facility + router policy + market status load with Settings.
-    api.listKeys()
-      .then((r) => { setKeyTargets(r.targets); setKeysError(null); })
-      .catch((e) => setKeysError(String(e.message ?? e)));
-    api.routerStatus()
-      .then((r) => {
-        setRouterPolicy(r.policy);
-        setRouterUsage(r.usage);
-        setRouterError(null);
-      })
-      .catch((e) => setRouterError(String(e.message ?? e)));
-    api.marketStatus()
-      .then((m) => setMarketStatus(m))
-      .catch(() => setMarketStatus(null));
-  }, [settingsOpen]);
-
   // -- Phase 9: cloud keys, router policy, market status -------------------
   const [keyTargets, setKeyTargets] = useState<Array<{
     adapter: string; credential_target: string; configured: boolean;
@@ -618,8 +637,111 @@ export default function App() {
   const [routerError, setRouterError] = useState<string | null>(null);
   const [routerSaved, setRouterSaved] = useState(false);
   const [marketStatus, setMarketStatus] = useState<{
-    configured: boolean; message: string; open_items: string[]; note: string;
+    configured: boolean;
+    source_name: string | null;
+    message: string;
+    open_items: string[];
+    note: string;
+    refresh_interval_min: number;
+    market_session_open: boolean;
+    watchlist: string[];
+    provider_order: string[];
   } | null>(null);
+  const [marketProvider, setMarketProvider] = useState("yahoo");
+  const [marketRefreshMin, setMarketRefreshMin] = useState(5);
+  const [marketIndices, setMarketIndices] = useState<Array<{
+    symbol: string; index?: string; name: string; last: number | null;
+    freshness: string; source: string; as_of: string;
+  }>>([]);
+  const [marketQuotes, setMarketQuotes] = useState<Array<{
+    symbol: string; name: string; last: number | null; freshness: string;
+    source: string; as_of: string; error?: string;
+  }>>([]);
+  const [watchDraft, setWatchDraft] = useState("");
+  const [marketBusy, setMarketBusy] = useState(false);
+  const [marketError, setMarketError] = useState<string | null>(null);
+  const [marketTestNote, setMarketTestNote] = useState<string | null>(null);
+
+  const refreshMarkets = useCallback(() => {
+    setMarketError(null);
+    api.marketStatus()
+      .then((m) => {
+        setMarketStatus(m);
+        setMarketProvider(m.source_name || "yahoo");
+        setMarketRefreshMin(m.refresh_interval_min || 5);
+      })
+      .catch(() => setMarketStatus(null));
+    api.marketIndices()
+      .then((r) => setMarketIndices(r.data || []))
+      .catch(() => setMarketIndices([]));
+    api.marketQuotes()
+      .then((r) => setMarketQuotes(r.data || []))
+      .catch(() => setMarketQuotes([]));
+  }, []);
+
+  const saveMarketConfig = useCallback(() => {
+    setMarketBusy(true);
+    setMarketError(null);
+    api.marketConfig({
+      provider: marketProvider,
+      refresh_interval_min: marketRefreshMin,
+    })
+      .then(() => { refreshMarkets(); setMarketTestNote("Settings saved."); })
+      .catch((e) => setMarketError(String((e as Error).message ?? e)))
+      .finally(() => setMarketBusy(false));
+  }, [marketProvider, marketRefreshMin, refreshMarkets]);
+
+  const testMarket = useCallback(() => {
+    setMarketBusy(true);
+    setMarketError(null);
+    api.marketTest()
+      .then((r) => {
+        setMarketTestNote(r.ok
+          ? `Connection OK (${r.provider}).`
+          : `Connection failed (${r.provider}): ${r.error || "unknown"}`);
+        refreshMarkets();
+      })
+      .catch((e) => setMarketError(String((e as Error).message ?? e)))
+      .finally(() => setMarketBusy(false));
+  }, [refreshMarkets]);
+
+  const addWatchSymbol = useCallback(() => {
+    const sym = watchDraft.trim().toUpperCase();
+    if (!sym) return;
+    setMarketBusy(true);
+    setMarketError(null);
+    api.marketWatchlistAdd(sym)
+      .then(() => { setWatchDraft(""); refreshMarkets(); })
+      .catch((e) => setMarketError(String((e as Error).message ?? e)))
+      .finally(() => setMarketBusy(false));
+  }, [watchDraft, refreshMarkets]);
+
+  const removeWatchSymbol = useCallback((symbol: string) => {
+    setMarketBusy(true);
+    setMarketError(null);
+    api.marketWatchlistRemove(symbol)
+      .then(() => refreshMarkets())
+      .catch((e) => setMarketError(String((e as Error).message ?? e)))
+      .finally(() => setMarketBusy(false));
+  }, [refreshMarkets]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    api.listCloudApprovals(20)
+      .then((r) => { setApprovals(r.approvals); setApprovalsError(null); })
+      .catch((e) => setApprovalsError(String(e.message ?? e)));
+    api.listKeys()
+      .then((r) => { setKeyTargets(r.targets); setKeysError(null); })
+      .catch((e) => setKeysError(String(e.message ?? e)));
+    api.routerStatus()
+      .then((r) => {
+        setRouterPolicy(r.policy);
+        setRouterUsage(r.usage);
+        setRouterError(null);
+      })
+      .catch((e) => setRouterError(String(e.message ?? e)));
+    refreshMarkets();
+  }, [settingsOpen, refreshMarkets]);
 
   const saveKey = useCallback((adapter: string) => {
     const value = (keyDrafts[adapter] ?? "").trim();
@@ -812,6 +934,26 @@ export default function App() {
       .catch((e) => setError(String((e as Error)?.message ?? e)));
   }, [keepAlive, promptPrefix]);
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  }, [theme]);
+
+  const changeTheme = useCallback((next: "dark" | "light") => {
+    setTheme(next);
+    localStorage.setItem("agentsys_theme", next);
+    api.setSetting("theme", next).catch((e) => setError(String((e as Error)?.message ?? e)));
+  }, []);
+
+  const changeFileWriteMode = useCallback((next: "off" | "approve" | "auto") => {
+    setFileWriteMode(next);
+    setScopeError(null);
+    api.setScopeWriteMode(next)
+      .then((r) => setFileWriteMode(r.write_mode))
+      .catch((e) => setScopeError(String((e as Error)?.message ?? e)));
+  }, []);
+
+
   const copyToken = useCallback(() => {
     const token = getToken();
     if (!token) return;
@@ -826,83 +968,40 @@ export default function App() {
         conversations={conversations}
         activeId={activeId}
         ollamaVersion={ollamaVersion}
+        appVersion={appVersion}
+        scopeCount={scopeRoots.length}
+        knowledgeCount={knowledgeSources.length}
+        reminderCount={reminders.filter((r) => r.active).length}
         onSelect={openConversation}
         onNewChat={newChat}
         onDelete={deleteConversation}
         onExport={exportConversation}
         onRename={renameConversation}
+        onOpenFolders={openScope}
+        onOpenKnowledge={openKnowledge}
+        onOpenReminders={() => setRemindersOpen(true)}
       />
       <main className="main">
         <header className="topbar">
           <div className="model-picker">
-            <select
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              disabled={localModels.length === 0 && cloudModels.length === 0}
-              aria-label="Chat model"
-            >
-              {localModels.length > 0 && (
-                <optgroup label="Local (Ollama)">
-                  {localModels.map((m) => (
-                    <option key={m.name} value={m.name}>
-                      {m.name}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {cloudModels.length > 0 && (
-                <optgroup label="Cloud (Ollama)">
-                  {cloudModels.map((m) => (
-                    <option key={m.name} value={m.name} className='cloud-model-option'>
-                      {"\u2601 "}{m.name}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {openaiModels.length > 0 && (
-                <optgroup label="Cloud (OpenAI)">
-                  {openaiModels.map((m) => (
-                    <option key={`openai-${m}`} value={m}>{m}</option>
-                  ))}
-                </optgroup>
-              )}
-              {anthropicModels.length > 0 && (
-                <optgroup label="Cloud (Anthropic)">
-                  {anthropicModels.map((m) => (
-                    <option key={`anthropic-${m}`} value={m}>{m}</option>
-                  ))}
-                </optgroup>
-              )}
-              {geminiModels.length > 0 && (
-                <optgroup label="Cloud (Gemini)">
-                  {geminiModels.map((m) => (
-                    <option key={`gemini-${m}`} value={m}>{m}</option>
-                  ))}
-                </optgroup>
-              )}
-              </select>
+            <select value={model} onChange={(e) => setModel(e.target.value)}
+              disabled={localModels.length === 0 && cloudModels.length === 0} aria-label="Chat model">
+              {localModels.length > 0 && (<optgroup label="Local (Ollama)">{localModels.map((m) => (<option key={m.name} value={m.name}>{m.name}</option>))}</optgroup>)}
+              {cloudModels.length > 0 && (<optgroup label="Cloud (approval required)">{cloudModels.map((m) => (<option key={m.name} value={m.name}>{m.name}</option>))}</optgroup>)}
+              {openaiModels.length > 0 && (<optgroup label="OpenAI (approval required)">{openaiModels.map((m) => (<option key={m} value={m}>{m}</option>))}</optgroup>)}
+              {anthropicModels.length > 0 && (<optgroup label="Anthropic (approval required)">{anthropicModels.map((m) => (<option key={m} value={m}>{m}</option>))}</optgroup>)}
+              {geminiModels.length > 0 && (<optgroup label="Gemini (approval required)">{geminiModels.map((m) => (<option key={m} value={m}>{m}</option>))}</optgroup>)}
+            </select>
           </div>
-          <button type="button" className="scope-btn" onClick={openScope} title="Manage folders the agent may read">
-            ⚙ Folders
+          <button type="button" className={`scope-btn ${pendingFileApprovals > 0 ? "web-btn on" : ""}`} onClick={() => setFileQueueOpen(true)}>
+            File Approvals{pendingFileApprovals > 0 ? ` (${pendingFileApprovals})` : ""}
           </button>
-          <button type="button" className="scope-btn" onClick={openKnowledge} title="Manage the local document knowledge base">
-            Knowledge base
+          <button type="button" className={`web-btn ${webEnabled ? "on" : ""}`} onClick={openWeb}>
+            {webEnabled ? "Web ON" : "Web OFF"}
           </button>
-          <button type="button" className={`web-btn ${webEnabled ? "on" : ""}`} onClick={openWeb} title={`Web search (${webConfigured ? "configured" : "not configured"})`}>
-            {webEnabled ? "🌐 Web ON" : "🌐 Web OFF"}
-          </button>
-          <button type="button" className="scope-btn" onClick={openMemory} disabled={!activeId} title="Review memory candidates">
-            Memory
-          </button>
-          <button type="button" className="scope-btn" onClick={() => setRemindersOpen(true)} title="Reminders">
-            Reminders
-          </button>
-          <button type="button" className="scope-btn" onClick={openRuntime} title="Run activity timeline">
-            Runtime
-          </button>
-          <button type="button" className="scope-btn" onClick={() => setSettingsOpen(true)} title="Settings">
-            ⚙ Settings
-          </button>
+          <button type="button" className="scope-btn" onClick={openMemory} disabled={!activeId}>Memory</button>
+          <button type="button" className="scope-btn" onClick={openRuntime}>Runtime</button>
+          <button type="button" className="scope-btn" onClick={() => setSettingsOpen(true)}>{"⚙"} Settings</button>
         </header>
         <div
           className="scroll"
@@ -942,7 +1041,7 @@ export default function App() {
                   placeholder="D:\Some\Folder"
                   spellCheck={false}
                 />
-                <button type="button" onClick={browseScope} title="Browse for a folder">📁</button>
+                <button type="button" onClick={browseScope} title="Browse for a folder"></button>
                 <button type="button" onClick={addScope} disabled={!scopePath.trim()}>Add</button>
               </div>
               {scopeError && <div className="modal-error">⚠ {scopeError}</div>}
@@ -965,7 +1064,7 @@ export default function App() {
                     placeholder="Folder to index"
                     spellCheck={false}
                   />
-                  <button type="button" onClick={browseKnowledge} title="Browse for a folder">📁</button>
+                  <button type="button" onClick={browseKnowledge} title="Browse for a folder"></button>
                   <button type="button" onClick={addKnowledgeSource} disabled={!knowledgePath.trim() || knowledgeBusy}>Add</button>
                 </div>
                 {knowledgeError && <div className="modal-error">⚠ {knowledgeError}</div>}
@@ -1113,7 +1212,7 @@ export default function App() {
                         title={r.active ? "Deactivate" : "Activate"}
                       />
                       <span className="reminder-title">{r.title}</span>
-                      <span className="reminder-due">{new Date(r.due_at * 1000).toLocaleString()}{r.notified_at ? " ✓ notified" : ""}</span>
+                      <span className="reminder-due">{new Date(r.due_at * 1000).toLocaleString()}{r.notified_at ? " âœ“ notified" : ""}</span>
                       <button type="button" onClick={() => deleteReminder(r.id)} aria-label={`Delete ${r.title}`}>×</button>
                     </li>
                   ))}
@@ -1133,7 +1232,7 @@ export default function App() {
                 <button type="button" className="modal-close" onClick={() => setRuntimeOpen(false)} aria-label="Close">×</button>
               </div>
               <div className="modal-body">
-                <p className="modal-sub">Durable run journal (Architecture v1.3.2 §4). Every state change and tool call is recorded.</p>
+                <p className="modal-sub">Durable run journal (Architecture v1.3.2 Â§4). Every state change and tool call is recorded.</p>
                 {runtimeError && <div className="modal-error">⚠ {runtimeError}</div>}
                 <ul className="runtime-run-list">
                   {runtimeRuns.length === 0 && <li className="runtime-empty">No runs yet.</li>}
@@ -1164,15 +1263,53 @@ export default function App() {
             onRefresh={refreshRunDetail}
           />
         )}
+        <FileWriteApprovals
+          open={fileQueueOpen}
+          onClose={() => setFileQueueOpen(false)}
+          onPendingChange={setPendingFileApprovals}
+        />
         {settingsOpen && (
           <div className="modal-overlay" onClick={() => setSettingsOpen(false)}>
-            <div className="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Settings">
+            <div className="modal settings-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Settings">
               <div className="modal-head">
                 <h2>Settings</h2>
                 <button type="button" className="modal-close" onClick={() => setSettingsOpen(false)} aria-label="Close">×</button>
               </div>
               <div className="modal-body">
-                <p className="modal-sub">Local API, Ollama chat defaults, cloud keys, routing, and cloud-approval audit. No secrets are shown or sent to cloud from this panel.</p>
+                <p className="modal-sub">Appearance, file access permissions, local API, Ollama chat defaults, cloud keys, routing, and audit.</p>
+                <div className="settings-section" style={{ marginTop: 0, borderTop: "none", paddingTop: 0 }}>
+                  <h3>Appearance &amp; File Access</h3>
+                  <div className="settings-row">
+                    <span>Theme</span>
+                    <div className="theme-switch-group">
+                      <button
+                        type="button"
+                        className={`btn ${theme === "dark" ? "primary" : "ghost"}`}
+                        onClick={() => changeTheme("dark")}
+                      >
+                        Dark
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn ${theme === "light" ? "primary" : "ghost"}`}
+                        onClick={() => changeTheme("light")}
+                      >
+                        Light
+                      </button>
+                    </div>
+                  </div>
+                  <label className="settings-field">
+                    <span>Approved folders file access (read / write / update)</span>
+                    <select
+                      value={fileWriteMode}
+                      onChange={(e) => changeFileWriteMode(e.target.value as "off" | "approve" | "auto")}
+                    >
+                      <option value="approve">Read, Write &amp; Update (prompt with diff preview)</option>
+                      <option value="auto">Read, Write &amp; Update (auto-allow inside approved folders)</option>
+                      <option value="off">Read-only (no file writes)</option>
+                    </select>
+                  </label>
+                </div>
                 <div className="settings-row"><span>API URL</span><code>{API_BASE}</code></div>
                 <div className="settings-row"><span>API token</span><code>{getToken() ? "••••••••••••" : "not set"}</code></div>
                 <div className="modal-actions">
@@ -1255,6 +1392,95 @@ export default function App() {
                   {marketStatus ? (
                     <>
                       <p className="modal-note">{marketStatus.message}</p>
+                      <p className="modal-note">
+                        Session: {marketStatus.market_session_open ? "open (09:15–15:15 IST)" : "closed / after hours"}
+                        {" · "}Provider order: {(marketStatus.provider_order || []).join(" → ")}
+                      </p>
+                      <label className="modal-field">
+                        Provider
+                        <select
+                          value={marketProvider}
+                          onChange={(e) => setMarketProvider(e.target.value)}
+                          disabled={marketBusy}
+                        >
+                          <option value="yahoo">Yahoo (default, delayed)</option>
+                          <option value="bharat">Bharat API (key later)</option>
+                          <option value="nse">NSE (official, pending)</option>
+                        </select>
+                      </label>
+                      <label className="modal-field">
+                        Refresh interval (minutes)
+                        <input
+                          type="number"
+                          min={1}
+                          max={120}
+                          value={marketRefreshMin}
+                          onChange={(e) => setMarketRefreshMin(Number(e.target.value) || 5)}
+                          disabled={marketBusy}
+                        />
+                      </label>
+                      <div className="modal-actions">
+                        <button type="button" className="btn primary" onClick={saveMarketConfig} disabled={marketBusy}>
+                          Save market settings
+                        </button>
+                        <button type="button" className="btn" onClick={testMarket} disabled={marketBusy}>
+                          Test connection
+                        </button>
+                        <button type="button" className="btn" onClick={refreshMarkets} disabled={marketBusy}>
+                          Refresh quotes
+                        </button>
+                      </div>
+                      {marketTestNote && <p className="modal-note">{marketTestNote}</p>}
+                      {marketError && <div className="modal-error">⚠ {marketError}</div>}
+                      <h4>Indices (NIFTY / SENSEX)</h4>
+                      {marketIndices.length === 0 ? (
+                        <p className="modal-note">No index quotes yet (provider not ready or offline).</p>
+                      ) : (
+                        <ul className="modal-list">
+                          {marketIndices.map((q) => (
+                            <li key={q.symbol}>
+                              <strong>{q.index || q.symbol}</strong>
+                              {" "}{q.last == null ? "—" : q.last.toLocaleString()}
+                              {" "}<span className="audit-status">{q.freshness}</span>
+                              {" "}<span className="audit-time">{new Date(q.as_of).toLocaleString()}</span>
+                              {" "}via {q.source}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      <h4>Watchlist</h4>
+                      <div className="modal-actions">
+                        <input
+                          type="text"
+                          placeholder="Symbol e.g. RELIANCE.NS"
+                          value={watchDraft}
+                          onChange={(e) => setWatchDraft(e.target.value)}
+                          disabled={marketBusy}
+                        />
+                        <button type="button" className="btn" onClick={addWatchSymbol} disabled={marketBusy || !watchDraft.trim()}>
+                          Add
+                        </button>
+                      </div>
+                      {(marketStatus.watchlist || []).length === 0 ? (
+                        <p className="modal-note">Watchlist empty. Add NSE Yahoo symbols like TCS.NS.</p>
+                      ) : (
+                        <ul className="modal-list">
+                          {(marketStatus.watchlist || []).map((sym) => {
+                            const q = marketQuotes.find((row) => row.symbol.toUpperCase() === sym);
+                            return (
+                              <li key={sym}>
+                                <strong>{sym}</strong>
+                                {" "}{q?.last == null ? "—" : q.last.toLocaleString()}
+                                {q ? <> {" "}<span className="audit-status">{q.freshness}</span></> : null}
+                                {" "}
+                                <button type="button" className="btn" onClick={() => removeWatchSymbol(sym)} disabled={marketBusy}>
+                                  Remove
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
                       <ul className="modal-list">
                         {marketStatus.open_items.map((item) => <li key={item}>{item}</li>)}
                       </ul>
@@ -1320,3 +1546,5 @@ export default function App() {
     </div>
   );
 }
+
+
