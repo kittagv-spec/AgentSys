@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ConversationSummary } from "../types";
 
 interface SidebarProps {
@@ -33,8 +33,37 @@ export function Sidebar({
 }: SidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const startRename = (c: ConversationSummary) => { setEditingId(c.id); setDraftTitle(c.title); };
   const commitRename = (id: string) => { const t = draftTitle.trim(); setEditingId(null); if (t) onRename(id, t); };
+
+  // The row menu is position:fixed so the scrollable conversation list can
+  // never clip it; close on outside click, Escape, scroll or resize.
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [menu]);
+
+  const openMenu = (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setMenu((m) => (m && m.id === id ? null : { id, x: r.right, y: r.bottom + 4 }));
+  };
 
   return (
     <aside className="sidebar">
@@ -69,10 +98,14 @@ export function Sidebar({
               <div className="conversation-title" onDoubleClick={(e) => { e.stopPropagation(); startRename(c); }} title="Double-click to rename">{c.title}</div>
             )}
             <div className="conversation-meta">{formatRelative(c.updated_at)}</div>
-            <div className="conversation-actions">
-              <button type="button" className="conversation-export" onClick={(e) => { e.stopPropagation(); onExport(c.id); }} title="Copy conversation as Markdown (.md)">↓</button>
-              <button type="button" className="conversation-delete" onClick={(e) => { e.stopPropagation(); onDelete(c.id); }} title="Delete conversation">×</button>
-            </div>
+            <button
+              type="button"
+              className="conversation-menu-btn"
+              title="Conversation options"
+              aria-label="Conversation options"
+              aria-expanded={menu?.id === c.id}
+              onClick={(e) => openMenu(e, c.id)}
+            >⋯</button>
           </div>
         ))}
       </div>
@@ -80,6 +113,31 @@ export function Sidebar({
         <span className={`status-dot ${ollamaVersion ? "ok" : "err"}`} />
         <span>{ollamaVersion ? `Ollama ${ollamaVersion}` : "Ollama offline"}</span>
       </div>
+      {menu && (
+        <div
+          ref={menuRef}
+          className="conv-menu"
+          role="menu"
+          style={{ left: menu.x, top: menu.y, transform: "translateX(-100%)" }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => { onExport(menu.id); setMenu(null); }}
+          >
+            Copy Chat as .md
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="conv-menu-danger"
+            onClick={() => { onDelete(menu.id); setMenu(null); }}
+          >
+            Delete Chat
+          </button>
+        </div>
+      )}
     </aside>
   );
 }
