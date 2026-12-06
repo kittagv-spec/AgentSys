@@ -1579,10 +1579,10 @@ export default function App() {
                   </p>
                   <div className="modal-actions">
                     <button type="button" className="btn" onClick={runDoctor} disabled={doctorBusy || healthProbing}>
-                      {doctorBusy || healthProbing ? "Probing…" : "Run doctor"}
+                      {doctorBusy || healthProbing ? "Probing…" : "Probe cloud models"}
                     </button>
                     <button type="button" className="btn" onClick={runScout} disabled={scoutBusy}>
-                      {scoutBusy ? "Scanning…" : "Scan for models"}
+                      {scoutBusy ? "Scanning…" : "Scan for new models"}
                     </button>
                   </div>
                   {doctorNote && <p className="modal-note">{doctorNote}</p>}
