@@ -662,6 +662,83 @@ export default function App() {
   const [marketError, setMarketError] = useState<string | null>(null);
   const [marketTestNote, setMarketTestNote] = useState<string | null>(null);
 
+  // -- Model doctor & scout -------------------------------------------------
+  const [modelHealth, setModelHealth] = useState<
+    Record<string, { state: string; detail: string }> | null>(null);
+  const [healthProbing, setHealthProbing] = useState(false);
+  const [doctorBusy, setDoctorBusy] = useState(false);
+  const [doctorNote, setDoctorNote] = useState<string | null>(null);
+  const [scoutReport, setScoutReport] = useState<{
+    scanned_at?: number;
+    providers?: Record<string, { ok: boolean; count: number; error?: string }>;
+    candidates?: Array<{
+      adapter: string; model: string; key: string;
+      probe?: { ok: boolean | null; error?: string };
+    }>;
+  } | null>(null);
+  const [scoutBusy, setScoutBusy] = useState(false);
+  const [scoutNote, setScoutNote] = useState<string | null>(null);
+  const [scoutAdded, setScoutAdded] = useState<Record<string, boolean>>({});
+
+  const refreshModelHealth = useCallback(() => {
+    api.modelsHealth()
+      .then((r) => { setModelHealth(r.health); setHealthProbing(r.probing); })
+      .catch(() => setModelHealth(null));
+  }, []);
+
+  const refreshScout = useCallback(() => {
+    api.scoutLast()
+      .then((r) => { if (r.status === "done") setScoutReport(r); })
+      .catch(() => {});
+  }, []);
+
+  const runDoctor = useCallback(() => {
+    setDoctorBusy(true);
+    setDoctorNote(null);
+    api.runModelDoctor()
+      .then((r) => {
+        setDoctorNote(r.status === "done"
+          ? `Doctor: ${r.ok}/${r.probed} cloud models alive`
+          : "A doctor pass is already running.");
+        refreshModelHealth();
+      })
+      .catch((e) => setDoctorNote(`Doctor failed: ${String((e as Error).message ?? e)}`))
+      .finally(() => setDoctorBusy(false));
+  }, [refreshModelHealth]);
+
+  const runScout = useCallback(() => {
+    setScoutBusy(true);
+    setScoutNote(null);
+    api.runModelScout()
+      .then((r) => {
+        if (r.status === "done") {
+          setScoutReport(r);
+          setScoutNote(`${(r.candidates || []).length} new models found`);
+        } else {
+          setScoutNote("A scan is already running.");
+        }
+      })
+      .catch((e) => setScoutNote(`Scan failed: ${String((e as Error).message ?? e)}`))
+      .finally(() => setScoutBusy(false));
+  }, []);
+
+  const addScoutModel = useCallback((adapter: string, model: string, key: string) => {
+    api.scoutAdd(adapter, model)
+      .then(() => {
+        setScoutAdded((d) => ({ ...d, [key]: true }));
+        setScoutNote(`Added ${adapter}/${model} to pinned models`);
+        // Refresh the adapter's pinned list so the picker sees it.
+        api.cloudModels(adapter as "openai" | "anthropic" | "gemini")
+          .then((r) => {
+            if (adapter === "openai") setOpenaiModels(r.models);
+            else if (adapter === "anthropic") setAnthropicModels(r.models);
+            else if (adapter === "gemini") setGeminiModels(r.models);
+          })
+          .catch(() => {});
+      })
+      .catch((e) => setScoutNote(`Add failed: ${String((e as Error).message ?? e)}`));
+  }, []);
+
   const refreshMarkets = useCallback(() => {
     setMarketError(null);
     api.marketStatus()
@@ -741,7 +818,9 @@ export default function App() {
       })
       .catch((e) => setRouterError(String(e.message ?? e)));
     refreshMarkets();
-  }, [settingsOpen, refreshMarkets]);
+    refreshModelHealth();
+    refreshScout();
+  }, [settingsOpen, refreshMarkets, refreshModelHealth, refreshScout]);
 
   const saveKey = useCallback((adapter: string) => {
     const value = (keyDrafts[adapter] ?? "").trim();
@@ -1487,6 +1566,83 @@ export default function App() {
                     </>
                   ) : (
                     <p className="modal-note">Market workspace status unavailable (backend offline?).</p>
+                  )}
+                </div>
+                <div className="settings-section">
+                  <h3>Model health &amp; discovery</h3>
+                  <p className="modal-note">
+                    The doctor live-probes every pinned cloud model with a one-token
+                    request (runs at startup and every 6h). The scout lists each
+                    configured adapter&apos;s catalog and offers models you haven&apos;t
+                    pinned yet — adding one requires a click and still goes through
+                    the normal cloud-approval flow.
+                  </p>
+                  <div className="modal-actions">
+                    <button type="button" className="btn" onClick={runDoctor} disabled={doctorBusy || healthProbing}>
+                      {doctorBusy || healthProbing ? "Probing…" : "Run doctor"}
+                    </button>
+                    <button type="button" className="btn" onClick={runScout} disabled={scoutBusy}>
+                      {scoutBusy ? "Scanning…" : "Scan for models"}
+                    </button>
+                  </div>
+                  {doctorNote && <p className="modal-note">{doctorNote}</p>}
+                  {scoutNote && <p className="modal-note">{scoutNote}</p>}
+                  {modelHealth && Object.keys(modelHealth).length > 0 && (
+                    <>
+                      <h4>Pinned cloud models</h4>
+                      <ul className="modal-list">
+                        {Object.entries(modelHealth).map(([key, h]) => (
+                          <li key={key}>
+                            <strong>{key}</strong>
+                            {" "}<span className={`audit-status ${h.state === "ok" ? "used" : h.state === "failed" ? "expired" : ""}`}>
+                              {h.state}{h.detail ? ` (${h.detail})` : ""}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                  {modelHealth !== null && Object.keys(modelHealth).length === 0 && (
+                    <p className="modal-note">No cloud models probed yet — configure a cloud key, pin models, then run the doctor.</p>
+                  )}
+                  {scoutReport && (
+                    <>
+                      <h4>Scout results</h4>
+                      {scoutReport.providers && (
+                        <p className="modal-note">
+                          {Object.entries(scoutReport.providers)
+                            .map(([n, s]) => `${n}: ${s.ok ? `${s.count} models` : `unavailable${s.error ? ` (${s.error})` : ""}`}`)
+                            .join(" · ")}
+                        </p>
+                      )}
+                      {(scoutReport.candidates || []).length === 0 ? (
+                        <p className="modal-note">No unpinned models found.</p>
+                      ) : (
+                        <ul className="modal-list">
+                          {(scoutReport.candidates || []).map((c) => {
+                            const probe = c.probe;
+                            return (
+                              <li key={c.key}>
+                                <strong>{c.adapter}/{c.model}</strong>
+                                {" "}<span className="audit-status">
+                                  {probe?.ok === true ? "probe ok" : probe?.ok === false ? "probe failed" : "unprobed"}
+                                </span>
+                                {probe?.error ? <span className="modal-note"> {probe.error}</span> : null}
+                                {" "}
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  disabled={!!scoutAdded[c.key]}
+                                  onClick={() => addScoutModel(c.adapter, c.model, c.key)}
+                                >
+                                  {scoutAdded[c.key] ? "Added" : "Add"}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </>
                   )}
                 </div>
                 <div className="settings-section">

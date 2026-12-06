@@ -39,6 +39,8 @@
 * **`app\backend\main.py`**: FastAPI server handling streaming SSE chat, Ollama discovery, tool-call interception, cloud routing, and approval endpoints.
 * **`app\backend\tools.py`**: Deterministic multi-folder tool registry (`list_directory`, `read_text_file`, `create_file`, `write_text_file`, `update_text_file`, `get_datetime`) with **`liteparse`** integration for reading `.txt`, `.md`, `.csv`, `.json`, `.py`, `.pdf`, `.docx`, and `.xlsx` files across all approved folders.
 * **`app\backend\file_actions.py`**: Atomic file creation, writing, and snippet replacement/append engine with unified diff previews and automatic `.agentsys-backup` snapshots before overwriting.
+* **`app\backend\model_health.py`**: Model doctor — live-probes every pinned cloud model (`{adapter}_models` settings) with a one-token request at startup and every 6h, persists verdicts to `prototype\model_health.json`, and flags dead/ degraded endpoints (`GET /api/models/health`, `POST /api/models/doctor`).
+* **`app\backend\model_scout.py`**: Model scout — lists each configured adapter's provider catalog (`list_models()` on the OpenAI/Anthropic/Gemini adapters), diffs against pinned models, filters non-chat model types, probes a per-adapter sample, and persists the report to `prototype\model_scout.json` (`GET/POST /api/models/scout`, `POST /api/models/scout/add`).
 * **`app\frontend\src\App.tsx` & `components\`**: React + TypeScript UI (`Sidebar.tsx`, `MessageList.tsx`) compiled into `app\frontend\dist` and hosted inside the native WebView2 desktop shell.
 * **`scripts\build_frozen_release.ps1`**: Packaging script that compiles the frontend, bundles Python + `liteparse` + `tzdata` via PyInstaller, and builds the standalone release folder and ZIP.
 
@@ -70,6 +72,7 @@
   * **Approved folders file access**: Sets whether file changes require diff-preview approval, run automatically inside approved folders, or are restricted to read-only.
   * **Local API & Ollama Defaults**: Displays the local API URL/token, model `Keep-alive` duration, and custom system prompt prefix.
   * **Cloud Keys & Routing**: Securely stores optional OpenAI/Anthropic/Gemini API keys in Windows Credential Manager (0% cloud routing by default).
+  * **Model health & discovery**: **Run doctor** live-probes every pinned cloud model and lists per-model `ok`/`failed`/`stale` verdicts (auto-runs at startup and every 6h). **Scan for models** asks each configured adapter what its API key can call, diffs against your pinned list, probe-tests candidates, and offers an **Add** button per model — adding pins it to the adapter's model list; every cloud call still requires the usual approval chip.
 
 ### Main Chat Area & Footer
 * **Assistant Response Header**: Displays `AGENT (<model_name> (Ollama discovered)) YYYY-MM-DD HH:MM:SS AM/PM` above every model reply, followed by performance metrics (`TTFT`, `tok/s`, prompt/output token counts).

@@ -33,6 +33,8 @@ from ollama_client import (DEFAULT_BASE_URL, OllamaClient, OllamaError,
                            init_openai_adapter, get_openai_adapter,
                            init_anthropic_adapter, get_anthropic_adapter,
                            init_gemini_adapter, get_gemini_adapter)
+import model_health
+import model_scout
 from ollama_client import CloudAdapterError, OpenAIAdapter
 from ollama_client import _credential_manager_write, _credential_manager_delete
 from model_provider import OllamaProvider
@@ -40,14 +42,42 @@ from router import ModelRouter, RouteDecision  # noqa: F401 (RouteDecision re-ex
 import market as market_module
 from store import Store
 
+MODEL_DOCTOR_INTERVAL_S = 6 * 3600
+
+
+def _cloud_adapters() -> dict[str, Any]:
+    return {"openai": openai_adapter, "anthropic": anthropic_adapter,
+            "gemini": gemini_adapter}
+
+
+async def _model_doctor_loop() -> None:
+    """Live-probe configured cloud models at boot, then every 6h.
+
+    Verdicts persist to prototype/model_health.json; a fresh failed probe
+    surfaces in the UI so dead endpoints are visible without spending a
+    chat request to discover them.
+    """
+    await asyncio.sleep(5)  # let the app finish booting first
+    while True:
+        try:
+            await model_health.probe_all(store, _cloud_adapters())
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Model doctor pass failed", exc_info=True)
+        await asyncio.sleep(MODEL_DOCTOR_INTERVAL_S)
+
+
 @contextlib.asynccontextmanager
 async def _lifespan(application: FastAPI):
     """Start the reminders scheduler with the app (ADR-008 reminders)."""
     scheduler = ReminderScheduler(store)
     scheduler.start()
+    doctor = asyncio.create_task(_model_doctor_loop())
     try:
         yield
     finally:
+        doctor.cancel()
         scheduler.stop()
 
 
@@ -993,6 +1023,66 @@ async def cloud_models(adapter: str = "openai") -> dict[str, Any]:
         raw = store.get_setting("openai_models", "gpt-4o-mini")
     models = [m.strip() for m in raw.split(",") if m.strip()]
     return {"configured": True, "adapter": adapter, "models": models}
+
+
+@app.get("/api/models/health")
+async def models_health() -> dict[str, Any]:
+    """Last live-probe verdict per configured cloud model (model doctor)."""
+    return {"health": model_health.all_status(),
+            "probing": model_health.probing()}
+
+
+@app.post("/api/models/doctor")
+async def models_doctor() -> dict[str, Any]:
+    """Run the model doctor now: one-token probe of every configured
+    cloud model. Persists verdicts; failed models are flagged in
+    /api/models/health until a later probe succeeds or the record stales."""
+    if model_health.probing():
+        return {"status": "already_running"}
+    results = await model_health.probe_all(store, _cloud_adapters())
+    ok = sum(1 for r in results.values() if r.get("ok"))
+    return {"status": "done", "probed": len(results), "ok": ok,
+            "failed": len(results) - ok,
+            "results": {k: {"ok": r.get("ok"), "error": r.get("error")}
+                        for k, r in results.items()}}
+
+
+@app.get("/api/models/scout")
+async def models_scout_last() -> dict[str, Any]:
+    """Last model-scout report (data/model_scout.json), or status 'none'."""
+    return model_scout.last_report()
+
+
+@app.post("/api/models/scout")
+async def models_scout_run() -> dict[str, Any]:
+    """Scan configured adapters' model catalogs, diff against the pinned
+    ``*_models`` settings, probe candidates, persist the report."""
+    return await model_scout.scan(store, _cloud_adapters())
+
+
+class ScoutAddIn(BaseModel):
+    adapter: str = Field(pattern="^(openai|anthropic|gemini)$")
+    model: str = Field(min_length=1, max_length=200)
+
+
+@app.post("/api/models/scout/add")
+async def models_scout_add(body: ScoutAddIn) -> dict[str, Any]:
+    """Pin a scouted model: append its id to the adapter's *_models setting."""
+    adapter = _cloud_adapters().get(body.adapter)
+    if adapter is None:
+        raise HTTPException(status_code=400,
+                            detail=f"Cloud adapter '{body.adapter}' is not configured.")
+    # Only allow models the provider catalog actually reported for this
+    # adapter — the report is the source of truth, not client input.
+    report = model_scout.last_report()
+    known = {f"{c['adapter']}:{c['model']}" for c in report.get("candidates", [])}
+    known |= {f"{body.adapter}:{m}" for m in
+              model_health.configured_models(store).get(body.adapter, [])}
+    if f"{body.adapter}:{body.model}" not in known:
+        raise HTTPException(
+            status_code=404,
+            detail="Model not in last scout report or pinned list; run a scan first.")
+    return model_scout.add_model(store, body.adapter, body.model)
 
 
 class CloudChatIn(BaseModel):

@@ -242,6 +242,28 @@ export const api = {
       body: JSON.stringify(body),
     }).then((r) => jsonOrThrow<{ ok: boolean; response?: string; error?: string }>(r)),
 
+  /** Model doctor: last live-probe verdict per configured cloud model. */
+  modelsHealth: (): Promise<{ health: Record<string, { state: string; detail: string }>; probing: boolean }> =>
+    apiFetch(`${API_BASE}/api/models/health`).then((r) =>
+      jsonOrThrow<{ health: Record<string, { state: string; detail: string }>; probing: boolean }>(r)),
+
+  runModelDoctor: (): Promise<{ status: string; probed?: number; ok?: number; failed?: number; results?: Record<string, { ok: boolean; error?: string }> }> =>
+    apiFetch(`${API_BASE}/api/models/doctor`, { method: "POST" }).then((r) => jsonOrThrow(r)),
+
+  /** Model scout: catalog diff vs pinned models on configured adapters. */
+  scoutLast: (): Promise<{ status?: string; scanned_at?: number; providers?: Record<string, { ok: boolean; count: number; error?: string }>; candidates?: Array<{ adapter: string; model: string; key: string; probe?: { ok: boolean | null; error?: string } }> }> =>
+    apiFetch(`${API_BASE}/api/models/scout`).then((r) => jsonOrThrow(r)),
+
+  runModelScout: (): Promise<{ status: string; scanned_at?: number; providers?: Record<string, { ok: boolean; count: number; error?: string }>; candidates?: Array<{ adapter: string; model: string; key: string; probe?: { ok: boolean | null; error?: string } }> }> =>
+    apiFetch(`${API_BASE}/api/models/scout`, { method: "POST" }).then((r) => jsonOrThrow(r)),
+
+  scoutAdd: (adapter: string, model: string): Promise<{ status: string; adapter: string; model: string }> =>
+    apiFetch(`${API_BASE}/api/models/scout/add`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ adapter, model }),
+    }).then((r) => jsonOrThrow<{ status: string; adapter: string; model: string }>(r)),
+
   /** Key facility (Phase 9): presence only, never secrets. */
   listKeys: (): Promise<{ targets: Array<{ adapter: string; credential_target: string; configured: boolean }> }> =>
     apiFetch(`${API_BASE}/api/keys`).then((r) => jsonOrThrow(r)),

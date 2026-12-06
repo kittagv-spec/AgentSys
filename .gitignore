@@ -22,3 +22,4 @@ backups/
 acl-backup-20261115/
 _Archive/
 ~$*
+.pytest_tmp/

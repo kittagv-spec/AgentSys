@@ -317,6 +317,18 @@ class OpenAIAdapter:
         except Exception as exc:
             raise CloudAdapterError(f"OpenAI adapter failed: {exc}") from exc
 
+    async def list_models(self) -> list[str]:
+        """Model ids this key can see (GET /v1/models). Raises CloudAdapterError."""
+        if self._client is None:
+            raise CloudAdapterError("OpenAI adapter not configured.")
+        try:
+            response = await self._client.get(f"{_OPENAI_BASE_URL}/models")
+            response.raise_for_status()
+            return [str(m.get("id")) for m in response.json().get("data", [])
+                    if m.get("id")]
+        except Exception as exc:
+            raise CloudAdapterError(f"OpenAI model list failed: {exc}") from exc
+
     async def close(self) -> None:
         if self._client:
             await self._client.aclose()
@@ -379,6 +391,18 @@ class AnthropicAdapter:
             ) from exc
         except Exception as exc:
             raise CloudAdapterError(f"Anthropic adapter failed: {exc}") from exc
+
+    async def list_models(self) -> list[str]:
+        """Model ids this key can see (GET /v1/models). Raises CloudAdapterError."""
+        if self._client is None:
+            raise CloudAdapterError("Anthropic adapter not configured.")
+        try:
+            response = await self._client.get(f"{_ANTHROPIC_BASE_URL}/v1/models")
+            response.raise_for_status()
+            return [str(m.get("id")) for m in response.json().get("data", [])
+                    if m.get("id")]
+        except Exception as exc:
+            raise CloudAdapterError(f"Anthropic model list failed: {exc}") from exc
 
     async def close(self) -> None:
         if self._client:
@@ -445,6 +469,30 @@ class GeminiAdapter:
             ) from exc
         except Exception as exc:
             raise CloudAdapterError(f"Gemini adapter failed: {exc}") from exc
+
+    async def list_models(self) -> list[str]:
+        """Chat-capable model ids this key can see (GET /v1beta/models).
+
+        Returns bare ids (``gemini-2.5-flash``) matching the names stored in
+        the ``gemini_models`` setting — the ``models/`` prefix is stripped.
+        """
+        if self._client is None:
+            raise CloudAdapterError("Gemini adapter not configured.")
+        try:
+            response = await self._client.get(
+                f"{_GEMINI_BASE_URL}/models", params={"key": self._api_key})
+            response.raise_for_status()
+            out: list[str] = []
+            for m in response.json().get("models", []):
+                methods = m.get("supportedGenerationMethods") or []
+                if "generateContent" not in methods:
+                    continue
+                name = str(m.get("name", "")).removeprefix("models/")
+                if name:
+                    out.append(name)
+            return out
+        except Exception as exc:
+            raise CloudAdapterError(f"Gemini model list failed: {exc}") from exc
 
     async def close(self) -> None:
         if self._client:
