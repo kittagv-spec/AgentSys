@@ -499,6 +499,151 @@ class GeminiAdapter:
             await self._client.aclose()
 
 
+# -- Scout-only providers (discovery + probe, NOT usable for chat) --------------
+#
+# These adapters exist so the model scout/doctor can list provider catalogs and
+# send one-token probes. They are deliberately kept out of the chat/approval
+# path: ``_cloud_adapters()`` in main.py only exposes the three chat adapters.
+
+_MISTRAL_BASE_URL = "https://api.mistral.ai/v1"
+_GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+_NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
+_COHERE_CHAT_BASE_URL = "https://api.cohere.ai/compatibility/v1"
+_COHERE_API_BASE_URL = "https://api.cohere.ai/v1"
+_TENCENT_BASE_URL = "https://api.hunyuan.cloud.tencent.com/v1"
+
+
+class OpenAICompatAdapter:
+    """Minimal OpenAI-compatible adapter for scout/doctor use only.
+
+    Same key discipline as the chat adapters: the key comes from Windows
+    Credential Manager (``cred_target``), never from .env, and the client is
+    only built when a key exists. ``chat`` exists solely so the scout/doctor
+    can send a one-token probe — it is not registered as a chat tool.
+    """
+
+    def __init__(self, *, name: str, base_url: str, cred_target: str,
+                 models_path: str = "/models") -> None:
+        self.name = name
+        self._base_url = base_url.rstrip("/")
+        self._models_path = models_path
+        self._api_key = _credential_manager_read(cred_target)
+        self._client = (
+            httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=5.0, read=60.0, write=30.0, pool=5.0),
+                headers={"Authorization": f"Bearer {self._api_key}"},
+            )
+            if self._api_key
+            else None
+        )
+
+    @property
+    def configured(self) -> bool:
+        return bool(self._api_key)
+
+    async def chat(self, model: str, messages: list[dict[str, Any]]) -> str:
+        """One-shot chat call used by probes. Raises CloudAdapterError."""
+        if self._client is None:
+            raise CloudAdapterError(f"{self.name} adapter not configured.")
+        payload = {"model": model, "messages": messages, "stream": False}
+        try:
+            response = await self._client.post(
+                f"{self._base_url}/chat/completions", json=payload)
+            response.raise_for_status()
+            data = response.json()
+            return data["choices"][0]["message"]["content"] or ""
+        except Exception as exc:
+            raise CloudAdapterError(f"{self.name} chat failed: {exc}") from exc
+
+    async def list_models(self) -> list[str]:
+        """Model ids from GET {base}/models (OpenAI ``data[].id`` shape)."""
+        if self._client is None:
+            raise CloudAdapterError(f"{self.name} adapter not configured.")
+        try:
+            response = await self._client.get(f"{self._base_url}{self._models_path}")
+            response.raise_for_status()
+            return [str(m.get("id")) for m in response.json().get("data", [])
+                    if m.get("id")]
+        except Exception as exc:
+            raise CloudAdapterError(f"{self.name} model list failed: {exc}") from exc
+
+    async def close(self) -> None:
+        if self._client:
+            await self._client.aclose()
+
+
+class CohereAdapter(OpenAICompatAdapter):
+    """Cohere: chat via the OpenAI-compat endpoint, catalog via native v1 API.
+
+    ``/compatibility/v1/models`` returns Cohere's native shape, so listing
+    uses ``GET /v1/models?endpoint=chat`` and takes ``models[].name``.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(name="cohere", base_url=_COHERE_CHAT_BASE_URL,
+                         cred_target="AgentSys-Cohere")
+        # Native API client shares the key but hits api.cohere.ai/v1.
+        self._native_client = (
+            httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=5.0, read=60.0, write=30.0, pool=5.0),
+                headers={"Authorization": f"Bearer {self._api_key}"},
+            )
+            if self._api_key
+            else None
+        )
+
+    async def list_models(self) -> list[str]:
+        if self._native_client is None:
+            raise CloudAdapterError("cohere adapter not configured.")
+        try:
+            response = await self._native_client.get(
+                f"{_COHERE_API_BASE_URL}/models",
+                params={"endpoint": "chat", "page_size": 1000})
+            response.raise_for_status()
+            out: list[str] = []
+            for m in response.json().get("models", []):
+                if m.get("is_deprecated"):
+                    continue
+                name = str(m.get("name", ""))
+                endpoints = m.get("endpoints") or []
+                if name and (not endpoints or "chat" in endpoints):
+                    out.append(name)
+            return out
+        except Exception as exc:
+            raise CloudAdapterError(f"cohere model list failed: {exc}") from exc
+
+    async def close(self) -> None:
+        await super().close()
+        if self._native_client:
+            await self._native_client.aclose()
+
+
+# Scout-only provider registry: name -> (adapter factory kwargs). These are
+# discovered/probed by the scout but are NOT chat adapters.
+SCOUT_PROVIDER_SPECS: dict[str, dict[str, Any]] = {
+    "mistral": {"base_url": _MISTRAL_BASE_URL, "cred_target": "AgentSys-Mistral"},
+    "groq": {"base_url": _GROQ_BASE_URL, "cred_target": "AgentSys-Groq"},
+    "nvidia": {"base_url": _NVIDIA_BASE_URL, "cred_target": "AgentSys-NVIDIA"},
+    "cohere": {"native": True},
+    "tencent": {"base_url": _TENCENT_BASE_URL, "cred_target": "AgentSys-Tencent"},
+}
+
+SCOUT_PROVIDER_NAMES = tuple(SCOUT_PROVIDER_SPECS)
+
+
+def build_scout_adapters() -> dict[str, Any]:
+    """Instantiate scout-only adapters; unconfigured keys yield None."""
+    out: dict[str, Any] = {}
+    for name, spec in SCOUT_PROVIDER_SPECS.items():
+        if spec.get("native"):
+            adapter = CohereAdapter()
+        else:
+            adapter = OpenAICompatAdapter(name=name, **{
+                k: v for k, v in spec.items() if k != "native"})
+        out[name] = adapter if adapter.configured else None
+    return out
+
+
 # Global instance so the backend can import it
 _openai_adapter: OpenAIAdapter | None = None
 _anthropic_adapter: AnthropicAdapter | None = None

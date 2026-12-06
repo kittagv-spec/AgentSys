@@ -84,12 +84,17 @@ def test_health_failed_and_stale():
 
 def test_configured_models_reads_settings():
     store = FakeStore({"openai_models": "gpt-4o-mini, gpt-4o",
-                       "gemini_models": "gemini-3-flash-preview"})
+                       "gemini_models": "gemini-3-flash-preview",
+                       "groq_models": "openai/gpt-oss-20b"})
     out = model_health.configured_models(store)
     assert out["openai"] == ["gpt-4o-mini", "gpt-4o"]
     assert out["gemini"] == ["gemini-3-flash-preview"]
     # anthropic falls back to its default when unset
     assert out["anthropic"] == ["claude-3-5-haiku-latest"]
+    # scout-only providers read their own *_models settings, empty by default
+    assert out["groq"] == ["openai/gpt-oss-20b"]
+    assert out["mistral"] == []
+    assert out["tencent"] == []
 
 
 def test_probe_all_records_verdicts():
@@ -139,6 +144,45 @@ def test_scout_add_model_appends_and_dedupes():
     assert again["status"] == "already_pinned"
     with pytest.raises(ValueError):
         model_scout.add_model(store, "not-an-adapter", "x")
+
+
+def test_scout_add_model_allows_scout_providers():
+    store = FakeStore()
+    out = model_scout.add_model(store, "groq", "openai/gpt-oss-20b")
+    assert out["status"] == "added"
+    assert store.settings["groq_models"] == "openai/gpt-oss-20b"
+    out = model_scout.add_model(store, "mistral", "mistral-small-latest")
+    assert out["status"] == "added"
+    assert store.settings["mistral_models"] == "mistral-small-latest"
+
+
+def test_scout_scan_spans_scout_providers():
+    store = FakeStore()
+    adapters = {
+        "openai": FakeAdapter(["gpt-4o-mini"], catalog=["gpt-4o-mini", "gpt-5"]),
+        "groq": FakeAdapter([], catalog=["openai/gpt-oss-20b", "llama-3.3-70b",
+                                         "whisper-large-v3"]),
+        "mistral": FakeAdapter([], catalog=["mistral-small-latest",
+                                            "codestral-latest",
+                                            "mistral-embed"]),
+        "nvidia": None,
+    }
+    report = asyncio.run(model_scout.scan(store, adapters))
+    providers = report["providers"]
+    assert providers["groq"]["ok"] is True
+    assert providers["mistral"]["ok"] is True
+    assert providers["nvidia"]["ok"] is False  # unconfigured
+
+    keys = {c["key"] for c in report["candidates"]}
+    assert "groq:openai/gpt-oss-20b" in keys
+    assert "mistral:codestral-latest" in keys
+    assert "groq:whisper-large-v3" not in keys      # non-chat filtered
+    assert "mistral:mistral-embed" not in keys      # non-chat filtered
+
+    probed = [c for c in report["candidates"] if c["probe"]["ok"] is not None]
+    adapters_probed = {c["adapter"] for c in probed}
+    # Every configured provider with candidates gets probe coverage.
+    assert {"openai", "groq", "mistral"} <= adapters_probed
 
 
 def test_scout_scan_diffs_and_probes_across_adapters():
@@ -214,4 +258,9 @@ def test_api_endpoints_exist_and_doctor_runs_empty():
     # Scout add rejects unknown keys.
     r = client.post("/api/models/scout/add", headers=headers,
                     json={"adapter": "openai", "model": "nope"})
+    assert r.status_code in (400, 404)
+
+    # Scout providers are valid adapter names (404 = not in report, not 422).
+    r = client.post("/api/models/scout/add", headers=headers,
+                    json={"adapter": "groq", "model": "nope"})
     assert r.status_code in (400, 404)

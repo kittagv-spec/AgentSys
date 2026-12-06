@@ -25,6 +25,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ollama_client import SCOUT_PROVIDER_NAMES
+
 TTL_S = 6 * 3600
 PROBE_TIMEOUT_S = 45.0
 MAX_PROBES = 12
@@ -99,16 +101,18 @@ async def _probe_one(adapter: Any, model: str) -> dict[str, Any]:
         }
 
 
+_DEFAULTS = {
+    "openai": "gpt-4o-mini",
+    "anthropic": "claude-3-5-haiku-latest",
+    "gemini": "gemini-3-flash-preview,gemini-3.8-flash,gemini-2.5-flash-lite",
+}
+
+
 def configured_models(store: Any) -> dict[str, list[str]]:
     """adapter name -> model ids from the ``{adapter}_models`` settings."""
     out: dict[str, list[str]] = {}
-    for adapter in ("openai", "anthropic", "gemini"):
-        default = {
-            "openai": "gpt-4o-mini",
-            "anthropic": "claude-3-5-haiku-latest",
-            "gemini": "gemini-3-flash-preview,gemini-3.8-flash,gemini-2.5-flash-lite",
-        }[adapter]
-        raw = store.get_setting(f"{adapter}_models", default) or ""
+    for adapter in (*_DEFAULTS, *SCOUT_PROVIDER_NAMES):
+        raw = store.get_setting(f"{adapter}_models", _DEFAULTS.get(adapter, "")) or ""
         out[adapter] = [m.strip() for m in raw.split(",") if m.strip()]
     return out
 

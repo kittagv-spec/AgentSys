@@ -32,7 +32,8 @@ import plyer
 from ollama_client import (DEFAULT_BASE_URL, OllamaClient, OllamaError,
                            init_openai_adapter, get_openai_adapter,
                            init_anthropic_adapter, get_anthropic_adapter,
-                           init_gemini_adapter, get_gemini_adapter)
+                           init_gemini_adapter, get_gemini_adapter,
+                           build_scout_adapters, SCOUT_PROVIDER_NAMES)
 import model_health
 import model_scout
 from ollama_client import CloudAdapterError, OpenAIAdapter
@@ -50,6 +51,23 @@ def _cloud_adapters() -> dict[str, Any]:
             "gemini": gemini_adapter}
 
 
+# Scout-only adapters (Mistral, Groq, NVIDIA, Cohere, Tencent) are built once
+# when their Credential Manager key exists and reused; entries that are still
+# unconfigured are retried on every call so a key added later is picked up
+# without a restart. They feed the doctor/scout only — never the chat path.
+_scout_extra: dict[str, Any] = {}
+
+
+def _scout_adapters() -> dict[str, Any]:
+    global _scout_extra
+    for name in SCOUT_PROVIDER_NAMES:
+        _scout_extra.setdefault(name, None)
+    for name, adapter in build_scout_adapters().items():
+        if _scout_extra.get(name) is None and adapter is not None:
+            _scout_extra[name] = adapter
+    return {**_cloud_adapters(), **_scout_extra}
+
+
 async def _model_doctor_loop() -> None:
     """Live-probe configured cloud models at boot, then every 6h.
 
@@ -60,7 +78,7 @@ async def _model_doctor_loop() -> None:
     await asyncio.sleep(5)  # let the app finish booting first
     while True:
         try:
-            await model_health.probe_all(store, _cloud_adapters())
+            await model_health.probe_all(store, _scout_adapters())
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1039,7 +1057,7 @@ async def models_doctor() -> dict[str, Any]:
     /api/models/health until a later probe succeeds or the record stales."""
     if model_health.probing():
         return {"status": "already_running"}
-    results = await model_health.probe_all(store, _cloud_adapters())
+    results = await model_health.probe_all(store, _scout_adapters())
     ok = sum(1 for r in results.values() if r.get("ok"))
     return {"status": "done", "probed": len(results), "ok": ok,
             "failed": len(results) - ok,
@@ -1057,18 +1075,22 @@ async def models_scout_last() -> dict[str, Any]:
 async def models_scout_run() -> dict[str, Any]:
     """Scan configured adapters' model catalogs, diff against the pinned
     ``*_models`` settings, probe candidates, persist the report."""
-    return await model_scout.scan(store, _cloud_adapters())
+    return await model_scout.scan(store, _scout_adapters())
+
+
+_SCOUT_ADAPTER_PATTERN = "^(" + "|".join(
+    ("openai", "anthropic", "gemini", *SCOUT_PROVIDER_NAMES)) + ")$"
 
 
 class ScoutAddIn(BaseModel):
-    adapter: str = Field(pattern="^(openai|anthropic|gemini)$")
+    adapter: str = Field(pattern=_SCOUT_ADAPTER_PATTERN)
     model: str = Field(min_length=1, max_length=200)
 
 
 @app.post("/api/models/scout/add")
 async def models_scout_add(body: ScoutAddIn) -> dict[str, Any]:
     """Pin a scouted model: append its id to the adapter's *_models setting."""
-    adapter = _cloud_adapters().get(body.adapter)
+    adapter = _scout_adapters().get(body.adapter)
     if adapter is None:
         raise HTTPException(status_code=400,
                             detail=f"Cloud adapter '{body.adapter}' is not configured.")

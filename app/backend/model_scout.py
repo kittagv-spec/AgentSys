@@ -20,9 +20,12 @@ import os
 import time
 from typing import Any
 
+from ollama_client import SCOUT_PROVIDER_NAMES
+
 SCOUT_FILE_NAME = "model_scout.json"
-MAX_CANDIDATES = 30
-MAX_PROBES = 8
+MAX_CANDIDATES = 40
+MAX_PROBES = 16
+PROBES_PER_ADAPTER = 2
 PROBE_TIMEOUT_S = 45.0
 
 _lock = asyncio.Lock()
@@ -68,10 +71,19 @@ _DEFAULTS = {
     "gemini": "gemini-3-flash-preview,gemini-3.8-flash,gemini-2.5-flash-lite",
 }
 
+# Scout-only providers (Mistral, Groq, NVIDIA, Cohere, Tencent) have no
+# pinned-model defaults — every catalog id starts as a candidate until the
+# user Adds one, which writes ``{adapter}_models`` like the chat adapters.
+_KNOWN_ADAPTERS = set(_DEFAULTS) | set(SCOUT_PROVIDER_NAMES)
+
 # Model families that can't drive a chat agent even if listed.
 _NON_CHAT_HINTS = ("embed", "transcribe", "rerank", "whisper", "moderation",
                    "guard", "image", "tts", "dall-e", "imagen", "veo",
-                   "lyria", "chirp", "learnlm")
+                   "lyria", "chirp", "learnlm", "cosmos", "retake", "flux",
+                   "diffus", "sdxl", "stable-diffusion", "parakeet", "ocr",
+                   "segment", "diariz", "punctuation", "vad", "isolate",
+                   "detect", "video", "audio", "speech", "voice", "music",
+                   "starcoder", "gliner", "reranker")
 
 
 def _is_chat_model(model_id: str) -> bool:
@@ -90,9 +102,9 @@ async def scan(store: Any, adapters: dict[str, Any]) -> dict[str, Any]:
         providers: dict[str, dict[str, Any]] = {}
         candidates: list[dict[str, Any]] = []
 
-        for adapter_name in ("openai", "anthropic", "gemini"):
-            adapter = adapters.get(adapter_name)
-            pinned = set(_configured(store, adapter_name, _DEFAULTS[adapter_name]))
+        for adapter_name, adapter in adapters.items():
+            pinned = set(_configured(store, adapter_name,
+                                     _DEFAULTS.get(adapter_name, "")))
             if adapter is None:
                 providers[adapter_name] = {"ok": False, "count": 0,
                                            "error": "adapter not configured"}
@@ -118,17 +130,28 @@ async def scan(store: Any, adapters: dict[str, Any]) -> dict[str, Any]:
         # Probe a bounded sample spread across adapters — taking the first N
         # in insertion order would probe only OpenAI when its catalog is
         # largest, and those rows can then be truncated out of the report.
-        sem = asyncio.Semaphore(3)
-        per_adapter: dict[str, int] = {}
-        probeable: list[dict[str, Any]] = []
+        # Round-robin with a per-adapter cap so every configured provider
+        # gets probe coverage.
+        by_name: dict[str, list[dict[str, Any]]] = {}
         for c in candidates:
-            if len(probeable) >= MAX_PROBES:
+            by_name.setdefault(c["adapter"], []).append(c)
+        probeable: list[dict[str, Any]] = []
+        queues = {name: list(cs) for name, cs in by_name.items()}
+        taken: dict[str, int] = {}
+        while len(probeable) < MAX_PROBES:
+            progressed = False
+            for name in sorted(queues):
+                if len(probeable) >= MAX_PROBES:
+                    break
+                if taken.get(name, 0) >= PROBES_PER_ADAPTER or not queues[name]:
+                    continue
+                probeable.append(queues[name].pop(0))
+                taken[name] = taken.get(name, 0) + 1
+                progressed = True
+            if not progressed:
                 break
-            taken = per_adapter.get(c["adapter"], 0)
-            if taken >= 3:
-                continue
-            per_adapter[c["adapter"]] = taken + 1
-            probeable.append(c)
+
+        sem = asyncio.Semaphore(3)
 
         async def _probe(c: dict[str, Any]) -> None:
             adapter = adapters[c["adapter"]]
@@ -184,9 +207,9 @@ async def scan(store: Any, adapters: dict[str, Any]) -> dict[str, Any]:
 
 def add_model(store: Any, adapter: str, model: str) -> dict[str, Any]:
     """Append a scouted model id to the adapter's ``*_models`` setting."""
-    if adapter not in _DEFAULTS:
+    if adapter not in _KNOWN_ADAPTERS:
         raise ValueError(f"unknown adapter '{adapter}'")
-    models = _configured(store, adapter, _DEFAULTS[adapter])
+    models = _configured(store, adapter, _DEFAULTS.get(adapter, ""))
     if model in models:
         return {"status": "already_pinned", "adapter": adapter, "model": model}
     models.append(model)

@@ -1573,9 +1573,12 @@ export default function App() {
                   <p className="modal-note">
                     The doctor live-probes every pinned cloud model with a one-token
                     request (runs at startup and every 6h). The scout lists each
-                    configured adapter&apos;s catalog and offers models you haven&apos;t
-                    pinned yet — adding one requires a click and still goes through
-                    the normal cloud-approval flow.
+                    configured provider&apos;s catalog — chat adapters plus
+                    scout-only providers (Mistral, Groq, NVIDIA, Cohere, Tencent)
+                    — and offers models you haven&apos;t pinned yet. Adding a chat
+                    adapter model still goes through the normal cloud-approval
+                    flow; scout-only providers are for discovery and health
+                    tracking.
                   </p>
                   <div className="modal-actions">
                     <button type="button" className="btn" onClick={runDoctor} disabled={doctorBusy || healthProbing}>
