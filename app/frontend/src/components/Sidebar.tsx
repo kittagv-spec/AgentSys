@@ -70,7 +70,7 @@ export function Sidebar({
             )}
             <div className="conversation-meta">{formatRelative(c.updated_at)}</div>
             <div className="conversation-actions">
-              <button type="button" className="conversation-delete" onClick={(e) => { e.stopPropagation(); onExport(c.id); }} title="Export Markdown">↓</button>
+              <button type="button" className="conversation-export" onClick={(e) => { e.stopPropagation(); onExport(c.id); }} title="Copy conversation as Markdown (.md)">↓</button>
               <button type="button" className="conversation-delete" onClick={(e) => { e.stopPropagation(); onDelete(c.id); }} title="Delete conversation">×</button>
             </div>
           </div>
