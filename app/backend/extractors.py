@@ -130,6 +130,28 @@ def _extract_csv(path: Path) -> Extracted:
         blocks=[Block("", output.getvalue().rstrip("\n"))],
     )
 
+
+def _extract_xlsx(path: Path) -> Extracted:
+    try:
+        from openpyxl import load_workbook  # type: ignore
+    except ImportError as exc:
+        raise ExtractError("openpyxl is not installed") from exc
+    try:
+        workbook = load_workbook(path, read_only=True, data_only=True)
+        blocks = []
+        for sheet in workbook.worksheets:
+            rows = []
+            for row in sheet.iter_rows(values_only=True):
+                values = [str(value).strip() for value in row if value is not None and str(value).strip()]
+                if values:
+                    rows.append(" | ".join(values))
+            if rows:
+                blocks.append(Block(sheet.title, "\n".join(rows)))
+        workbook.close()
+    except Exception as exc:  # noqa: BLE001
+        raise ExtractError(f"cannot read XLSX {path}: {exc}") from exc
+    return Extracted(title=path.stem, doc_kind="spreadsheet", extractor="openpyxl", blocks=blocks)
+
 def _extract_pdf(path: Path) -> Extracted:
     try:
         from pypdf import PdfReader  # type: ignore
@@ -139,6 +161,14 @@ def _extract_pdf(path: Path) -> Extracted:
         reader = PdfReader(str(path))
     except Exception as exc:  # noqa: BLE001 - library raises broad errors
         raise ExtractError(f"cannot open PDF {path}: {exc}") from exc
+    if reader.is_encrypted:
+        try:
+            if not reader.decrypt(""):
+                raise ExtractError("PDF is encrypted and requires a password")
+        except ExtractError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise ExtractError(f"cannot decrypt PDF (empty password attempt failed): {exc}") from exc
     blocks: list[Block] = []
     for i, page in enumerate(reader.pages):
         try:
@@ -206,6 +236,7 @@ _EXTRACTORS = {
     ".csv": _extract_csv, ".tsv": _extract_csv,
     ".pdf": _extract_pdf,
     ".docx": _extract_docx,
+    ".xlsx": _extract_xlsx,
 }
 
 

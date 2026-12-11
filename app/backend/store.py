@@ -262,6 +262,20 @@ _MIGRATIONS: list[tuple[int, str]] = [
         CREATE INDEX IF NOT EXISTS idx_usage_events_provider ON usage_events(provider, ts);
         """,
     ),
+    (
+        9,
+        """
+        ALTER TABLE ingest_documents ADD COLUMN embedding_status TEXT NOT NULL DEFAULT 'pending';
+        ALTER TABLE ingest_documents ADD COLUMN embedding_error TEXT;
+        ALTER TABLE ingest_documents ADD COLUMN embedding_model TEXT;
+        UPDATE ingest_documents SET embedding_status = CASE
+            WHEN chunk_count=0 THEN 'empty'
+            WHEN (SELECT COUNT(*) FROM ingest_chunks c JOIN ingest_vectors v ON v.chunk_rowid=c.id WHERE c.doc_id=ingest_documents.id)=chunk_count THEN 'complete'
+            ELSE 'pending' END;
+        UPDATE ingest_documents SET embedding_model=(SELECT v.model FROM ingest_chunks c JOIN ingest_vectors v ON v.chunk_rowid=c.id WHERE c.doc_id=ingest_documents.id LIMIT 1)
+            WHERE embedding_status='complete';
+        """,
+    ),
 ]
 
 def _init_schema(conn: sqlite3.Connection) -> int:

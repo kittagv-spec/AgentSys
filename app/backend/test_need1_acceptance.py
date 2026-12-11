@@ -227,7 +227,7 @@ def test_DOC_03_rag_retrieval_returns_relevant_chunks(indexed_source):
     assert result["abstained"] is False
 
 
-def test_DOC_04_supported_formats_extractors_and_excel_gap(client, tmp_path):
+def test_DOC_04_supported_formats_extractors_and_xlsx(client, tmp_path):
     from extractors import extract
     d = tmp_path / "formats"
     d.mkdir()
@@ -237,8 +237,16 @@ def test_DOC_04_supported_formats_extractors_and_excel_gap(client, tmp_path):
     for name in ("notes.txt", "data.csv", "doc.md"):
         out = extract(d / name)
         assert out.full_text.strip(), f"{name} must extract"
-    pytest.skip("PARTIAL: TXT/MD/CSV/TSV/PDF/DOCX supported and verified above "
-                "for text formats; named gap: Excel/XLSX extractor absent.")
+    from openpyxl import Workbook
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Inventory"
+    sheet.append(["Item", "Count"])
+    sheet.append(["Books", 12])
+    workbook.save(d / "inventory.xlsx")
+    out = extract(d / "inventory.xlsx")
+    assert out.doc_kind == "spreadsheet"
+    assert "Books | 12" in out.full_text
 
 
 def test_DOC_05_retrieval_returns_sections_with_metadata(indexed_source):

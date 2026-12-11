@@ -76,7 +76,7 @@ class IngestionStore:
     def existing_index(self, source_id: str) -> dict[str, dict[str, Any]]:
         """Map path -> {id, sha256, mtime, status} for change detection."""
         rows = self.conn.execute(
-            "SELECT id, path, sha256, mtime, status FROM ingest_documents "
+            "SELECT id, path, sha256, mtime, status, chunk_count, embedding_status FROM ingest_documents "
             "WHERE source_id=?", (source_id,)).fetchall()
         return {r["path"]: dict(r) for r in rows}
 
@@ -128,15 +128,17 @@ class IngestionStore:
                 (rowid, c["text"], c["heading_path"], doc_id, c["chunk_index"]))
         self.conn.execute(
             "UPDATE ingest_documents SET chunk_count=?, status='indexed', "
+            "embedding_status=?, embedding_error=NULL, embedding_model=NULL, "
             "indexed_at=? WHERE id=?",
-            (len(chunks), time.time(), doc_id))
+            (len(chunks), "pending" if chunks else "empty", time.time(), doc_id))
         self.conn.commit()
         return rowids
 
     def set_document_error(self, doc_id: str, error: str) -> None:
         self.conn.execute(
-            "UPDATE ingest_documents SET status='error', error=?, indexed_at=? "
-            "WHERE id=?", (error[:2000], time.time(), doc_id))
+            "UPDATE ingest_documents SET status='error', error=?, "
+            "embedding_status='error', embedding_error=?, indexed_at=? "
+            "WHERE id=?", (error[:2000], error[:2000], time.time(), doc_id))
         self.conn.commit()
 
     def delete_document(self, doc_id: str) -> None:
@@ -170,6 +172,44 @@ class IngestionStore:
             "ON CONFLICT(chunk_rowid) DO UPDATE SET dim=excluded.dim, "
             "model=excluded.model, vec=excluded.vec, updated_at=excluded.updated_at",
             (chunk_rowid, dim, model, pack_vector(vec), time.time()))
+        self.conn.commit()
+
+    def put_vectors(self, rows: list[tuple[int, list[float]]], model: str) -> None:
+        """Persist one bounded vector batch with a single SQLite commit."""
+        now = time.time()
+        self.conn.executemany(
+            "INSERT INTO ingest_vectors (chunk_rowid, dim, model, vec, updated_at) "
+            "VALUES (?,?,?,?,?) ON CONFLICT(chunk_rowid) DO UPDATE SET "
+            "dim=excluded.dim, model=excluded.model, vec=excluded.vec, "
+            "updated_at=excluded.updated_at",
+            [(rowid, len(vec), model, pack_vector(vec), now)
+             for rowid, vec in rows])
+        self.conn.commit()
+
+    def chunks_without_vectors(self, doc_id: str, model: str | None = None) -> list[tuple[int, str]]:
+        sql = ("SELECT c.id, c.text FROM ingest_chunks c LEFT JOIN ingest_vectors v "
+               "ON v.chunk_rowid=c.id WHERE c.doc_id=? AND ")
+        args: list[Any] = [doc_id]
+        if model:
+            sql += "(v.chunk_rowid IS NULL OR v.model<>?)"
+            args.append(model)
+        else:
+            sql += "v.chunk_rowid IS NULL"
+        sql += " ORDER BY c.chunk_index"
+        return [(int(r[0]), str(r[1])) for r in self.conn.execute(sql, args).fetchall()]
+
+    def needs_vectors(self, doc_id: str, model: str) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM ingest_chunks c LEFT JOIN ingest_vectors v "
+            "ON v.chunk_rowid=c.id WHERE c.doc_id=? "
+            "AND (v.chunk_rowid IS NULL OR v.model<>?) LIMIT 1",
+            (doc_id, model)).fetchone()
+        return row is not None
+
+    def set_embedding_status(self, doc_id: str, status: str, error: str | None = None) -> None:
+        self.conn.execute(
+            "UPDATE ingest_documents SET embedding_status=?, embedding_error=? WHERE id=?",
+            (status, error[:2000] if error else None, doc_id))
         self.conn.commit()
 
     def vectors_for(self, chunk_rowids: Iterable[int]) -> list[tuple[int, list[float]]]:

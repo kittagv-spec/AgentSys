@@ -804,6 +804,11 @@ def _build_tool_system_prompt() -> str:
         f"Approved folders: {', '.join(str(r) for r in allowed_roots()) or 'none'}.",
         "When the user mentions a file or folder inside an approved folder, use that "
         "folder-relative path (for example 'app\\backend'), not a guessed absolute path.",
+        "If the user asks you to inspect a path that is outside the approved folders, "
+        "explain that AgentSys requires the folder to be added first. Tell them to "
+        "open Folders in the left sidebar, paste the exact folder path or use Browse, "
+        "then click Add and repeat the request. Do not suggest a different folder as "
+        "a substitute, and do not claim the requested folder was inspected.",
         'To call a tool, reply with ONLY a single JSON object '
         '{"tool": "<name>", "arguments": {...}} and no other text.',
         "After you are given the tool results, give the final answer in normal prose.",
@@ -1954,6 +1959,11 @@ class SearchIn(BaseModel):
     doc_kinds: list[str] | None = None
 
 
+_ingest_job_lock = threading.Lock()
+_ingest_jobs: dict[str, dict[str, Any]] = {}
+_ingest_cancel: dict[str, threading.Event] = {}
+
+
 def _ingestion_store() -> "IngestionStore":
     from ingestion_store import IngestionStore
     return IngestionStore(store)
@@ -2010,6 +2020,16 @@ async def index_ingest_source(source_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Source not found.")
     from ingestion import ingest_root
 
+    with _ingest_job_lock:
+        if _ingest_jobs.get(source_id, {}).get("status") == "running":
+            raise HTTPException(status_code=409, detail="Indexing is already running for this folder.")
+        cancel_event = threading.Event()
+        _ingest_cancel[source_id] = cancel_event
+        _ingest_jobs[source_id] = {"status": "running", "phase": "starting",
+                                   "current_file": "", "scanned": 0, "changed": 0,
+                                   "total_files": 0, "indexed": 0, "vectors_indexed": 0,
+                                   "cancelled": False}
+
     def _generating() -> bool:
         return any(r.get("state") in ("generating", "streaming")
                    for r in run_store.list_runs(None, 20))
@@ -2017,9 +2037,40 @@ async def index_ingest_source(source_id: str) -> dict[str, Any]:
     def _embed(texts: list[str]) -> list[list[float]]:
         return asyncio.run(client.embed(texts))
 
-    prog = await asyncio.to_thread(
-        ingest_root, isx, src["root"], is_generating=_generating, embed=_embed)
-    return {"progress": prog.as_dict(), "stats": isx.stats(source_id)}
+    def _progress(snapshot: dict[str, Any]) -> None:
+        with _ingest_job_lock:
+            _ingest_jobs[source_id].update(snapshot)
+
+    try:
+        prog = await asyncio.to_thread(
+            ingest_root, isx, src["root"], is_generating=_generating, embed=_embed,
+            cancel=cancel_event.is_set, on_progress=_progress)
+        with _ingest_job_lock:
+            _ingest_jobs[source_id].update(prog.as_dict())
+            _ingest_jobs[source_id]["status"] = "cancelled" if prog.cancelled else "complete"
+        return {"progress": prog.as_dict(), "stats": isx.stats(source_id)}
+    except Exception:
+        with _ingest_job_lock:
+            _ingest_jobs[source_id]["status"] = "error"
+        raise
+
+
+@app.get("/api/ingest/sources/{source_id}/progress")
+async def ingest_progress(source_id: str) -> dict[str, Any]:
+    with _ingest_job_lock:
+        job = _ingest_jobs.get(source_id)
+        return {"progress": dict(job) if job else {"status": "idle"}}
+
+
+@app.post("/api/ingest/sources/{source_id}/cancel")
+async def cancel_ingest(source_id: str) -> dict[str, Any]:
+    with _ingest_job_lock:
+        event = _ingest_cancel.get(source_id)
+        if not event or _ingest_jobs.get(source_id, {}).get("status") != "running":
+            return {"ok": False, "status": _ingest_jobs.get(source_id, {}).get("status", "idle")}
+        event.set()
+        _ingest_jobs[source_id]["cancel_requested"] = True
+        return {"ok": True, "status": "cancelling"}
 
 
 @app.get("/api/ingest/sources/{source_id}/status")

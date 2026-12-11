@@ -13,6 +13,7 @@ interface SidebarProps {
   onNewChat: () => void;
   onDelete: (id: string) => void;
   onExport: (id: string) => void;
+  onCopy: (id: string) => void;
   onRename: (id: string, title: string) => void;
   onOpenFolders: () => void;
   onOpenKnowledge: () => void;
@@ -29,7 +30,7 @@ function formatRelative(ts: number): string {
 
 export function Sidebar({
   conversations, activeId, ollamaVersion, appVersion, scopeCount, knowledgeCount, reminderCount,
-  onSelect, onNewChat, onDelete, onExport, onRename, onOpenFolders, onOpenKnowledge, onOpenReminders,
+  onSelect, onNewChat, onDelete, onExport, onCopy, onRename, onOpenFolders, onOpenKnowledge, onOpenReminders,
 }: SidebarProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
@@ -126,7 +127,14 @@ export function Sidebar({
             role="menuitem"
             onClick={() => { onExport(menu.id); setMenu(null); }}
           >
-            Copy Chat as .md
+            Download Chat as .md
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => { onCopy(menu.id); setMenu(null); }}
+          >
+            Copy Chat to Clipboard
           </button>
           <button
             type="button"

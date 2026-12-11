@@ -169,10 +169,23 @@ export const api = {
     changed: number;
     removed: number;
     failed: number;
+    vectors_indexed: number;
+    cancelled: boolean;
   } }> =>
     apiFetch(`${API_BASE}/api/ingest/sources/${encodeURIComponent(sourceId)}/index`, {
       method: "POST",
     }).then((r) => jsonOrThrow(r)),
+
+  getIngestProgress: (sourceId: string): Promise<{ progress: {
+    status: string; phase?: string; current_file?: string; scanned?: number;
+    changed?: number; total_files?: number; indexed?: number;
+    vectors_indexed?: number; cancelled?: boolean; cancel_requested?: boolean;
+  } }> => apiFetch(`${API_BASE}/api/ingest/sources/${encodeURIComponent(sourceId)}/progress`)
+    .then((r) => jsonOrThrow(r)),
+
+  cancelIngestSource: (sourceId: string): Promise<{ ok: boolean; status: string }> =>
+    apiFetch(`${API_BASE}/api/ingest/sources/${encodeURIComponent(sourceId)}/cancel`, { method: "POST" })
+      .then((r) => jsonOrThrow(r)),
 
   getIngestStatus: (sourceId: string): Promise<{ stats: {
     documents: number;

@@ -258,6 +258,40 @@ def test_ingest_stores_vectors_when_embedder_is_available(isx, corpus):
     assert len(isx.vectors_for(isx.chunk_rowids())) == len(isx.chunk_rowids())
 
 
+def test_embedding_batches_retry_only_missing_vectors(isx, tmp_path):
+    from ingestion import ingest_root
+
+    root = tmp_path / "large-corpus"
+    root.mkdir()
+    (root / "long.txt").write_text("useful text " * 1800, encoding="utf-8")
+    calls = []
+
+    def fail_after_first_batch(texts):
+        calls.append(len(texts))
+        if len(calls) == 2:
+            raise RuntimeError("temporary embedding failure")
+        return [[1.0, 2.0] for _ in texts]
+
+    first = ingest_root(isx, str(root), embed=fail_after_first_batch,
+                        embedding_model="fake", batch_size=2)
+    assert first.embedding_errors == 1
+    assert all(size <= 2 for size in calls)
+    source_id = first.source_id
+    doc = isx.documents_for_source(source_id)[0]
+    assert doc["embedding_status"] == "partial"
+    assert len(isx.vectors_for(isx.chunk_rowids())) == 2
+
+    retry_sizes = []
+    second = ingest_root(
+        isx, str(root), embedding_model="fake", batch_size=2,
+        embed=lambda texts: (retry_sizes.append(len(texts)) or [[3.0, 4.0] for _ in texts]))
+    assert second.indexed == 1
+    assert all(size <= 2 for size in retry_sizes)
+    doc = isx.documents_for_source(source_id)[0]
+    assert doc["embedding_status"] == "complete"
+    assert len(isx.vectors_for(isx.chunk_rowids())) == len(isx.chunk_rowids())
+
+
 def test_reindex_replaces_old_vectors(isx, corpus):
     from ingestion import ingest_root
 

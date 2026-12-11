@@ -136,6 +136,8 @@ $BackendArgs = @(
     "--icon", (Join-Path $Root "assets\icon.ico"),
     "--collect-all", "plyer",
     "--collect-all", "pypdf",
+    "--collect-all", "cryptography",
+    "--collect-all", "openpyxl",
     "--collect-all", "docx",
     "--collect-all", "tzdata",
     "--hidden-import", "uvicorn.logging",

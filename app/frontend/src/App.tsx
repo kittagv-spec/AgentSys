@@ -8,6 +8,22 @@ import { ActivityTimeline } from "./components/ActivityTimeline";
 import { MemoryPanel } from "./components/MemoryPanel";
 import { FileWriteApprovals } from './FileWriteApprovals';
 
+async function writeClipboardText(text: string) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  const copied = document.execCommand("copy");
+  textarea.remove();
+  if (!copied) throw new Error("Clipboard access is unavailable in this window.");
+}
+
 /** Prefer the ADR-003 interim selection, else the first installed local model. */
 function defaultModel(models: ModelInfo[]): ModelInfo | null {
   return (
@@ -326,6 +342,17 @@ export default function App() {
     }).catch((e) => setError(String(e.message ?? e)));
   }, []);
 
+  const copyConversation = useCallback((id: string) => {
+    api.getConversation(id).then(({ conversation, messages }) => {
+      const lines = [`# ${conversation.title}`, ""];
+      for (const m of messages) {
+        const who = m.role === "user" ? "You" : "AgentSys";
+        lines.push(`## ${who}`, "", m.content || "_(no text)_", "");
+      }
+      return writeClipboardText(lines.join("\n"));
+    }).catch((e) => setError(String(e.message ?? e)));
+  }, []);
+
   // Keep pinned-to-bottom scrolling during streams.
   useEffect(() => {
     const el = scrollRef.current;
@@ -550,6 +577,7 @@ export default function App() {
     bytes: number;
   }>>({});
   const [knowledgeBusy, setKnowledgeBusy] = useState(false);
+  const [knowledgeProgress, setKnowledgeProgress] = useState<{ sourceId: string; status: string; phase?: string; current_file?: string; total_files?: number; indexed?: number; vectors_indexed?: number; cancel_requested?: boolean } | null>(null);
   const [knowledgeError, setKnowledgeError] = useState<string | null>(null);
   const [knowledgeNotice, setKnowledgeNotice] = useState<string | null>(null);
 
@@ -956,18 +984,45 @@ export default function App() {
   const indexKnowledgeSource = useCallback(async (sourceId: string) => {
     setKnowledgeBusy(true);
     setKnowledgeError(null);
+    setKnowledgeProgress({ sourceId, status: "running", phase: "starting" });
+    let finished = false;
+    const pollProgress = async () => {
+      while (!finished) {
+        try {
+          const snapshot = await api.getIngestProgress(sourceId);
+          if (!finished) setKnowledgeProgress({ sourceId, ...snapshot.progress });
+        } catch { /* index request will report terminal failure */ }
+        await new Promise((resolve) => window.setTimeout(resolve, 1200));
+      }
+    };
+    const poller = pollProgress();
     try {
       const result = await api.indexIngestSource(sourceId);
       setKnowledgeNotice(
-        `Index updated: ${result.progress.indexed} indexed, ${result.progress.changed} changed, ${result.progress.removed} removed.`,
+        result.progress.cancelled
+          ? `Indexing stopped safely after ${result.progress.indexed} files.`
+          : `Index updated: ${result.progress.indexed} indexed, ${result.progress.changed} changed, ${result.progress.removed} removed.`,
       );
       refreshKnowledge();
     } catch (e) {
       setKnowledgeError(String((e as Error).message ?? e));
     } finally {
+      finished = true;
+      await poller;
+      setKnowledgeProgress(null);
       setKnowledgeBusy(false);
     }
   }, [refreshKnowledge]);
+
+  const cancelKnowledgeIndex = useCallback(async () => {
+    if (!knowledgeProgress) return;
+    try {
+      await api.cancelIngestSource(knowledgeProgress.sourceId);
+      setKnowledgeProgress((current) => current ? { ...current, cancel_requested: true } : current);
+    } catch (e) {
+      setKnowledgeError(String((e as Error).message ?? e));
+    }
+  }, [knowledgeProgress]);
 
   const removeKnowledgeSource = useCallback(async (sourceId: string) => {
     setKnowledgeBusy(true);
@@ -1055,6 +1110,7 @@ export default function App() {
         onNewChat={newChat}
         onDelete={deleteConversation}
         onExport={exportConversation}
+        onCopy={copyConversation}
         onRename={renameConversation}
         onOpenFolders={openScope}
         onOpenKnowledge={openKnowledge}
@@ -1101,7 +1157,7 @@ export default function App() {
                 <button type="button" className="modal-close" onClick={() => setScopeOpen(false)} aria-label="Close">×</button>
               </div>
               <p className="modal-sub">
-                The agent can list and read files in these folders — read-only, never writes.
+                AgentSys can inspect folders you add here. Reads are available in chat; file changes follow the write permission selected in Settings.
               </p>
               <ul className="scope-list">
                 {scopeRoots.length === 0 && <li className="scope-empty">No folders approved — file tools are unavailable.</li>}
@@ -1148,6 +1204,14 @@ export default function App() {
                 </div>
                 {knowledgeError && <div className="modal-error">⚠ {knowledgeError}</div>}
                 {knowledgeNotice && <div className="knowledge-notice">{knowledgeNotice}</div>}
+                {knowledgeProgress && <div className="knowledge-progress" role="status">
+                  <div className="knowledge-progress-head">
+                    <span>{knowledgeProgress.cancel_requested ? "Stopping after current batch…" : `Indexing: ${knowledgeProgress.indexed ?? 0}/${knowledgeProgress.total_files ?? "…"} files · ${knowledgeProgress.vectors_indexed ?? 0} vectors`}</span>
+                    {!knowledgeProgress.cancel_requested && <button type="button" onClick={cancelKnowledgeIndex}>Stop</button>}
+                  </div>
+                  <progress max={Math.max(knowledgeProgress.total_files ?? 0, 1)} value={knowledgeProgress.indexed ?? 0} />
+                  {knowledgeProgress.current_file && <small>{knowledgeProgress.phase}: {knowledgeProgress.current_file}</small>}
+                </div>}
                 <ul className="knowledge-list">
                   {knowledgeSources.length === 0 && <li className="scope-empty">No indexed folders yet.</li>}
                   {knowledgeSources.map((source) => {
