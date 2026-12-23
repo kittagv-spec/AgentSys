@@ -636,5 +636,59 @@ def test_e2e_overlapping_sources_are_rejected(client, tmp_path):
     assert "overlaps" in bad.json()["detail"]
 
 
+# == 9. AutoRAG BM25 search in normal chat (0.1.21) ===========================
+
+def test_e2e_search_autorag_is_available_in_normal_chat(
+        client, new_conversation, tmp_path, monkeypatch):
+    import autorag_tool
+    import tools
+    assert "search_autorag" in tools.TOOLS
+    assert tools.requires_approval("search_autorag") is False
+    names = {t["name"] for t in client.get("/api/tools").json()["tools"]}
+    assert "search_autorag" in names
+
+    cfg = tmp_path / "AutoRag" / "config.json"
+    cfg.parent.mkdir()
+    cfg.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("AGENTSYS_AUTORAG_CONFIG", str(cfg))
+    monkeypatch.setattr(autorag_tool, "cli_command", lambda: ["autorag"])
+    assert main._has_autorag_index() is True
+    assert main._wants_tools("Use AutoRAG to find the pension form") is True
+
+    payload = json.dumps({
+        "ok": True, "stale": False,
+        "results": [{
+            "source": r"D:\Database_kitta\markdown\Scheme Certificate Form 10C_6a057499.md",
+            "metadata": {"section": "Example"},
+            "content": "Form 10C is the withdrawal application.",
+        }],
+    })
+
+    class _Proc:
+        returncode = 0
+        stdout = payload
+        stderr = ""
+
+    monkeypatch.setattr(autorag_tool.subprocess, "run",
+                        lambda cmd, **kw: _Proc())
+
+    provider = use_provider(monkeypatch, [
+        tool_call_json("search_autorag", {"query": "Scheme Certificate Form 10C"}),
+        "Form 10C is the withdrawal application.",
+    ])
+    events = agent_events(client, new_conversation,
+                          "Search AutoRAG for Scheme Certificate Form 10C")
+    tool_end = next(e for e in events if e["type"] == "tool_end")
+    assert tool_end["name"] == "search_autorag" and tool_end["ok"] is True
+    assert "AutoRAG results" in tool_end["summary"]
+    system = provider.calls[0][0]["content"]
+    assert "search_autorag" in system
+
+    # Auto-injection fallback works only for an explicit AutoRAG cue.
+    context = main._document_context("Search AutoRAG for zqxjkv pension rule")
+    assert context and "AutoRAG index" in context and "Form 10C" in context
+    assert main._document_context("35+25*3") is None
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
