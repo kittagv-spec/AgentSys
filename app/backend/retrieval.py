@@ -14,6 +14,7 @@ measured against the same corpus the Phase 0 harness compared.
 from __future__ import annotations
 
 import math
+import os
 import re
 from dataclasses import dataclass, field
 from enum import Enum
@@ -25,6 +26,8 @@ from ingestion_store import IngestionStore, unpack_vector
 RRF_K = 60
 #: Below this fused score, abstain rather than answer.
 ABSTAIN_THRESHOLD = 0.0
+#: Dense hits below this cosine similarity are ignored.
+DENSE_MIN_SIMILARITY = 0.35
 #: Stop words ignored by the lexical query (tiny list; FTS5 does its own work).
 _STOP = {"the", "a", "an", "of", "in", "on", "and", "or", "to", "is", "are",
          "what", "which", "how", "do", "does", "for", "with", "about"}
@@ -102,7 +105,7 @@ class SearchResult:
 
 
 def _keywords(query: str) -> list[str]:
-    words = re.findall(r"[A-Za-z0-9_]+", query.lower())
+    words = re.findall(r"[^\W_]+", query.lower(), flags=re.UNICODE)
     return [w for w in words if w not in _STOP and len(w) > 1]
 
 
@@ -146,26 +149,29 @@ def _dense(store: IngestionStore, query: str, limit: int,
            embed: Callable[[list[str]], list[list[float]]] | None) -> list[Hit]:
     if embed is None:
         return []
-    rowids = store.chunk_rowids()
+    rowids = set(store.chunk_rowids())
     if not rowids:
         return []
-    vectors = dict(store.vectors_for(rowids))
+    vectors = {rid: vec for rid, vec in store.all_vectors() if rid in rowids}
     if not vectors:
         return []
-    # use the first chunk's dim as the query dim
-    dim = len(next(iter(vectors.values())))
     try:
         qv = embed([query])[0]
     except Exception:  # noqa: BLE001 - embedding failure degrades to lexical
         return []
-    if len(qv) != dim:
+    if not qv:
         return []
+    dim = len(qv)
     qn = math.sqrt(sum(x * x for x in qv)) or 1.0
     scored: list[tuple[int, float]] = []
     for rid, vec in vectors.items():
+        if len(vec) != dim:
+            continue  # old model or corrupt vector: skip, do not stop search
         vn = math.sqrt(sum(x * x for x in vec)) or 1.0
         dot = sum(a * b for a, b in zip(qv, vec))
-        scored.append((rid, dot / (qn * vn)))
+        cos = dot / (qn * vn)
+        if cos >= DENSE_MIN_SIMILARITY:
+            scored.append((rid, cos))
     scored.sort(key=lambda x: x[1], reverse=True)
     out: list[Hit] = []
     for rid, cos in scored[:limit]:
@@ -204,19 +210,6 @@ def _rrf_fuse(lists: list[list[Hit]], k: int = RRF_K) -> list[Hit]:
     return out
 
 
-def _apply_filters(hits: list[Hit], filters: dict[str, Any]) -> list[Hit]:
-    doc_kinds = filters.get("doc_kinds")
-    if doc_kinds:
-        allowed = set(doc_kinds)
-        hits = [h for h in hits if h.doc_id and _doc_kind(h, filters) in allowed]
-    return hits
-
-
-def _doc_kind(hit: Hit, filters: dict[str, Any]) -> str:
-    # doc_kind is not on the chunk; caller may pre-filter by doc ids instead.
-    return filters.get("_kind_map", {}).get(hit.doc_id, "")
-
-
 def search(store: IngestionStore, query: str, *,
            mode: RetrievalMode | None = None,
            router: Router | None = None,
@@ -238,24 +231,37 @@ def search(store: IngestionStore, query: str, *,
     kind_filter = filters.get("doc_kinds")
     allowed_ids: set[str] | None = None
     if kind_filter:
-        docs = (store.documents_for_source(filters["source_id"])
-                if filters.get("source_id") else [])
-        if docs:
-            allowed_ids = {d["id"] for d in docs
-                           if d["doc_kind"] in set(kind_filter)}
-        if allowed_ids == set():
+        kind_set = set(kind_filter)
+        if filters.get("source_id"):
+            docs = store.documents_for_source(filters["source_id"])
+        else:
+            rows = store.conn.execute(
+                "SELECT id, doc_kind FROM ingest_documents").fetchall()
+            docs = [dict(r) for r in rows]
+        allowed_ids = {d["id"] for d in docs if d["doc_kind"] in kind_set}
+        if not allowed_ids:
             return SearchResult(mode=chosen.value, query=query, hits=[],
                                 abstained=True,
                                 reason="no documents match the kind filter",
                                 filters=filters)
 
-    lexical = _lexical(store, query, limit)
-    dense = (_dense(store, query, limit, embed)
-             if chosen is RetrievalMode.ALWAYS else [])
+    candidate_limit = max(limit * 4, 24)
+    lexical = _lexical(store, query, candidate_limit)
+    dense = _dense(store, query, candidate_limit, embed)
     fused = _rrf_fuse([lexical, dense])
     if allowed_ids is not None:
         fused = [h for h in fused if h.doc_id in allowed_ids]
-    fused = fused[:limit]
+    # Overlapping sources can index the same file twice; keep one copy.
+    seen: set[tuple[str, str, str]] = set()
+    deduped: list[Hit] = []
+    for hit in fused:
+        key = (os.path.normcase(os.path.normpath(hit.path or "")),
+               hit.heading_path or "", hit.text or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(hit)
+    fused = deduped[:limit]
 
     if not fused or fused[0].score <= abstain_threshold:
         return SearchResult(mode=chosen.value, query=query, hits=[],

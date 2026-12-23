@@ -51,6 +51,9 @@ def run_search(args: dict[str, Any]) -> str:
                     filters=filters, embed=_embed)
     if result.abstained:
         return f"(no grounded match: {result.reason})"
-    lines = [f"[{i + 1}] {h.citation}" for i, h in enumerate(result.hits)]
-    snippet = result.hits[0].text[:300] if result.hits else ""
-    return "Results:\n" + "\n".join(lines) + "\n\nTop snippet:\n" + snippet
+    blocks: list[str] = []
+    for i, h in enumerate(result.hits[:3]):
+        header = f"[{i + 1}] {h.citation}" + (f" ({h.path})" if h.path else "")
+        blocks.append(header + "\n" + (h.text or "")[:900].strip())
+    return (f"Results ({len(result.hits)} hits, top {len(blocks)} passages):\n"
+            + "\n\n".join(blocks))

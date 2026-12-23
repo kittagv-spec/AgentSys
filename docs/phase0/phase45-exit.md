@@ -20,6 +20,13 @@
 - `test_phase45.py`: 22 tests cover scanner limits, extraction, incremental ingestion, vector persistence/replacement, lexical retrieval, router behavior, filters, abstention, and RRF fusion.
 - Frontend `npm run build` passes with the Knowledge Base UI.
 
+## 0.1.20 additions
+
+- `smart` mode now runs the dense search as well as keyword search. Dense hits below 0.35 similarity are dropped, and vectors with the wrong dimension are skipped.
+- `delete_source()` removes FTS rows and vector rows as well as documents. Orphan-row cleanup also runs at index start for older 0.1.19 data.
+- Normal chat can call `search_documents`, and gets top 3 passages with citations.
+- The Knowledge Base warns about overlapping folder paths and the backend rejects them.
+
 ## Remaining acceptance evidence
 
 - Representative PDF/OCR quality and retrieval-quality measurements remain separate acceptance evidence; no claim is made from the synthetic unit corpus alone.

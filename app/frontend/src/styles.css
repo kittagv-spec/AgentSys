@@ -673,6 +673,11 @@ body {
   margin-top: 10px;
 }
 
+.knowledge-warning {
+  color: #f59e0b;
+  font-size: 11.5px;
+}
+
 .knowledge-progress {
   margin-top: 12px;
   padding: 10px;

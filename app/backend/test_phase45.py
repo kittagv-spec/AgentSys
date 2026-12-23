@@ -391,6 +391,114 @@ def test_rrf_fuses_lexical_and_dense(isx, corpus):
     assert "lexical" in top.sources or "dense" in top.sources
 
 
+def test_smart_mode_runs_dense_search(isx, corpus):
+    from ingestion import ingest_root
+    import retrieval
+    p = ingest_root(isx, str(corpus))
+    doc_id = isx.documents_for_source(p.source_id)[0]["id"]
+    rid = isx.conn.execute(
+        "SELECT id FROM ingest_chunks WHERE doc_id=?", (doc_id,)).fetchone()["id"]
+    isx.put_vector(rid, [1.0, 0.0], "fake", 2)
+    r = retrieval.search(isx, "zebra", mode=retrieval.RetrievalMode.SMART,
+                         embed=lambda texts: [[1.0, 0.0]])
+    assert not r.abstained
+    assert any(h.chunk_rowid == rid and "dense" in h.sources for h in r.hits)
+
+
+def test_dense_low_similarity_is_dropped(isx, corpus):
+    from ingestion import ingest_root
+    import retrieval
+    p = ingest_root(isx, str(corpus))
+    doc_id = isx.documents_for_source(p.source_id)[0]["id"]
+    rid = isx.conn.execute(
+        "SELECT id FROM ingest_chunks WHERE doc_id=?", (doc_id,)).fetchone()["id"]
+    isx.put_vector(rid, [0.0, 1.0], "fake", 2)
+    r = retrieval.search(isx, "zebra", mode=retrieval.RetrievalMode.SMART,
+                         embed=lambda texts: [[1.0, 0.0]])
+    assert r.abstained
+
+
+def test_dense_skips_dimension_mismatch(isx, corpus):
+    from ingestion import ingest_root
+    import retrieval
+    p = ingest_root(isx, str(corpus))
+    rowids = isx.chunk_rowids()
+    isx.put_vector(rowids[0], [1.0, 0.0], "fake", 2)
+    isx.put_vector(rowids[1], [1.0, 0.0, 0.0], "fake", 3)
+    hits = retrieval._dense(isx, "zebra", 8, lambda texts: [[1.0, 0.0]])
+    assert [h.chunk_rowid for h in hits] == [rowids[0]]
+
+
+def test_search_kind_filter_without_source_id(isx, corpus):
+    from ingestion import ingest_root
+    import retrieval
+    ingest_root(isx, str(corpus))
+    r = retrieval.search(isx, "apples", mode=retrieval.RetrievalMode.SMART,
+                         filters={"doc_kinds": ["markdown"]})
+    assert not r.abstained
+    assert all(h.path.endswith(".md") for h in r.hits)
+    miss = retrieval.search(isx, "budget", mode=retrieval.RetrievalMode.SMART,
+                            filters={"doc_kinds": ["markdown"]})
+    assert miss.abstained
+
+
+def test_delete_source_cleans_rows(isx, corpus):
+    from ingestion import ingest_root
+    p = ingest_root(isx, str(corpus),
+                    embed=lambda texts: [[1.0, 0.0] for _ in texts],
+                    embedding_model="fake")
+    assert isx.vectors_for(isx.chunk_rowids())
+    isx.delete_source(p.source_id)
+    for table in ("ingest_sources", "ingest_documents", "ingest_chunks",
+                  "ingest_chunks_fts", "ingest_vectors"):
+        count = isx.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        assert count == 0, table
+
+
+def test_vectors_for_batches_large_id_lists(isx, corpus):
+    from ingestion import ingest_root
+    ingest_root(isx, str(corpus))
+    rowids = isx.chunk_rowids()
+    isx.put_vector(rowids[0], [1.0, 0.0], "fake", 2)
+    isx.put_vector(rowids[1], [0.0, 1.0], "fake", 2)
+    many = rowids + list(range(100_000, 101_200))
+    assert len(many) > 1000
+    got = dict(isx.vectors_for(many))
+    assert set(got) == {rowids[0], rowids[1]}
+    assert len(isx.all_vectors()) == 2
+
+
+def test_keywords_accept_unicode():
+    import retrieval
+    words = retrieval._keywords("Café 数据库")
+    assert "café" in words and "数据库" in words
+
+
+def test_overlapping_sources_are_rejected(isx, corpus):
+    first = isx.add_source(str(corpus), "corpus")
+    assert isx.add_source(str(corpus), "again")["id"] == first["id"]
+    nested = corpus / "nested"
+    nested.mkdir()
+    with pytest.raises(ValueError, match="overlaps"):
+        isx.add_source(str(nested), "nested")
+
+
+def test_run_search_returns_top_three_passages(isx, corpus, monkeypatch):
+    import doc_tools
+    from ingestion import ingest_root
+    sections = "\n\n".join(
+        f"# Alpha {i}\n\n" + ("alpha text " * 120) for i in range(4))
+    (corpus / "alpha.md").write_text(sections, encoding="utf-8")
+    ingest_root(isx, str(corpus))
+    monkeypatch.setattr(doc_tools, "_resolve_store", lambda: isx)
+    monkeypatch.setattr(doc_tools, "_embed", lambda texts: [])
+    out = doc_tools.run_search({"query": "alpha", "mode": "smart"})
+    assert "[1]" in out and "[3]" in out and "[4]" not in out
+    assert "alpha.md" in out
+    for block in out.split("\n\n")[1:]:
+        assert len(block.split("\n", 1)[1]) <= 900
+
+
 def test_router_modes(isx):
     from retrieval import RetrievalMode, Router
     r = Router(default=RetrievalMode.SMART)

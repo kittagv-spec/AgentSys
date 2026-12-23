@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-READ_ONLY_TOOLS = {"get_datetime", "list_directory", "read_text_file"}
+READ_ONLY_TOOLS = {"get_datetime", "list_directory", "read_text_file", "search_documents"}
 FILE_WRITE_TOOLS = {"create_file", "write_text_file", "update_text_file"}
 MAX_LIST_ENTRIES = 200
 MAX_READ_BYTES = 64 * 1024
@@ -146,6 +146,11 @@ def _extract_document_text(path: Path) -> str:
         return "\n".join(p.text for p in doc.paragraphs if p.text)
     return path.read_bytes()[:MAX_READ_BYTES].decode("utf-8", errors="replace")
 
+def _run_search_documents(args: dict[str, Any]) -> str:
+    import doc_tools
+    return _truncate(doc_tools.run_search(args))
+
+
 def _run_get_datetime(args: dict[str, Any]) -> str:
     return _truncate(datetime.now().strftime("Current local date and time: %A, %d %B %Y, %I:%M %p (%Y-%m-%d %H:%M)"))
 
@@ -216,6 +221,7 @@ TOOLS: dict[str, dict[str, Any]] = {
     "get_datetime": {"description": "Get the current local date and time.", "parameters": {"type": "object", "properties": {}, "required": []}, "run": _run_get_datetime},
     "list_directory": {"description": "List subdirectories and files in an approved folder (pass '.' for all).", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}, "run": _run_list_directory},
     "read_text_file": {"description": "Read a file (TXT, MD, CSV, JSON, PY, PDF, DOCX via liteparse) from any approved folder.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "max_lines": {"type": "integer"}}, "required": ["path"]}, "run": _run_read_text_file},
+    "search_documents": {"description": "Search the indexed Knowledge Base documents for relevant passages with citations. Use this for questions about indexed documents.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "mode": {"type": "string", "enum": ["smart", "always", "off"]}, "limit": {"type": "integer"}, "doc_kinds": {"type": "array", "items": {"type": "string"}}}, "required": ["query"]}, "run": _run_search_documents},
     "create_file": {"description": "Create a new UTF-8 file inside an approved folder.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}, "overwrite": {"type": "boolean"}}, "required": ["path", "content"]}, "run": _run_create_file},
     "write_text_file": {"description": "Write full UTF-8 content to a file inside an approved folder (saves backup if overwriting).", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}, "run": _run_write_text_file},
     "update_text_file": {"description": "Update an existing UTF-8 file inside an approved folder (mode='replace' with old_text, or mode='append').", "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "old_text": {"type": "string"}, "new_text": {"type": "string"}, "mode": {"type": "string", "enum": ["replace", "append"]}}, "required": ["path", "new_text"]}, "run": _run_update_text_file},

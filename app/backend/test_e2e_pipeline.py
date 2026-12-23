@@ -552,5 +552,89 @@ def test_e2e_cloud_tool_requires_adapter_and_never_auto_runs(
     assert "not configured" in tool_end["summary"].lower()
 
 
+# == 8. Document retrieval in normal chat (0.1.20) ===========================
+
+def test_e2e_search_documents_is_available_in_normal_chat(
+        client, new_conversation, tmp_path, monkeypatch):
+    import tools
+    assert "search_documents" in tools.TOOLS
+    assert tools.requires_approval("search_documents") is False
+    names = {t["name"] for t in client.get("/api/tools").json()["tools"]}
+    assert "search_documents" in names
+
+    root = tmp_path / "chat_corpus"
+    root.mkdir()
+    (root / "turbine.md").write_text(
+        "# Turbine\n\nThe turbine bearing was replaced in March.",
+        encoding="utf-8")
+    assert client.post("/api/scope", json={"path": str(root)}).status_code == 200
+    src = client.post("/api/ingest/sources", json={
+        "path": str(root), "display_name": "Chat corpus"}).json()["source"]
+
+    async def fake_embed(texts):
+        return [[float(len(t)) % 13, 1.0, 0.0] for t in texts]
+
+    monkeypatch.setattr(main.client, "embed", fake_embed)
+    assert client.post(f"/api/ingest/sources/{src['id']}/index").status_code == 200
+
+    provider = use_provider(monkeypatch, [
+        tool_call_json("search_documents", {"query": "turbine bearing"}),
+        "The turbine bearing was replaced in March.",
+    ])
+    events = agent_events(client, new_conversation,
+                          "Search my indexed documents for turbine bearing")
+    tool_end = next(e for e in events if e["type"] == "tool_end")
+    assert tool_end["name"] == "search_documents" and tool_end["ok"] is True
+    assert "Results" in tool_end["summary"]
+    system = provider.calls[0][0]["content"]
+    assert "search_documents" in system
+
+
+def test_e2e_auto_inject_gate_and_threshold(
+        client, new_conversation, tmp_path, monkeypatch):
+    root = tmp_path / "gate_corpus"
+    root.mkdir()
+    (root / "budget.md").write_text(
+        "# Budget\n\nThe quarterly budget is 42000 dollars.", encoding="utf-8")
+    assert client.post("/api/scope", json={"path": str(root)}).status_code == 200
+    src = client.post("/api/ingest/sources", json={
+        "path": str(root), "display_name": "Gate corpus"}).json()["source"]
+    assert client.post(f"/api/ingest/sources/{src['id']}/index").status_code == 200
+
+    assert main._has_indexed_documents() is True
+    assert main._wants_tools("What is the budget?") is True
+    assert main._wants_tools("35+25*3") is False
+
+    context = main._document_context("Tell me the budget from the report")
+    assert context and "Relevant passages" in context and "42000" in context
+    assert main._document_context("35+25*3") is None
+    assert main._document_context("search zebra quantum lattice") is None
+
+    provider = use_provider(monkeypatch, ["ok"])
+    agent_events(client, new_conversation, "Tell me the budget from the report")
+    assert any(m["role"] == "system" and "Relevant passages" in m["content"]
+               for m in provider.calls[0])
+
+    provider2 = use_provider(monkeypatch, ["125"])
+    agent_events(client, new_conversation, "35+25*3")
+    assert not any("Relevant passages" in m["content"]
+                   for m in provider2.calls[0] if m["role"] == "system")
+
+
+def test_e2e_overlapping_sources_are_rejected(client, tmp_path):
+    root = tmp_path / "overlap_parent"
+    nested = root / "child"
+    nested.mkdir(parents=True)
+    assert client.post("/api/scope", json={"path": str(root)}).status_code == 200
+    first = client.post("/api/ingest/sources", json={"path": str(root)})
+    assert first.status_code == 200
+    same = client.post("/api/ingest/sources", json={"path": str(root)})
+    assert same.status_code == 200
+    assert same.json()["source"]["id"] == first.json()["source"]["id"]
+    bad = client.post("/api/ingest/sources", json={"path": str(nested)})
+    assert bad.status_code == 400
+    assert "overlaps" in bad.json()["detail"]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

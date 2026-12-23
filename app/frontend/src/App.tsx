@@ -34,6 +34,14 @@ function defaultModel(models: ModelInfo[]): ModelInfo | null {
   );
 }
 
+/** True when two folder paths are equal or one contains the other. */
+function pathsOverlap(a: string, b: string): boolean {
+  const norm = (value: string) => value.trim().replace(/[\\/]+$/, "").replace(/\//g, "\\").toLowerCase();
+  const x = norm(a);
+  const y = norm(b);
+  return x === y || x.startsWith(y + "\\") || y.startsWith(x + "\\");
+}
+
 export default function App() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -946,6 +954,14 @@ export default function App() {
   const addKnowledgeSource = useCallback(async () => {
     const path = knowledgePath.trim();
     if (!path) return;
+    const overlap = knowledgeSources.find((source) => pathsOverlap(source.root, path));
+    if (overlap) {
+      setKnowledgeError(
+        `This folder overlaps an indexed folder: ${overlap.root}. Remove the overlapping folder first, or index only the parent folder.`,
+      );
+      setKnowledgeNotice(null);
+      return;
+    }
     setKnowledgeBusy(true);
     setKnowledgeError(null);
     try {
@@ -959,7 +975,7 @@ export default function App() {
     } finally {
       setKnowledgeBusy(false);
     }
-  }, [knowledgePath, refreshKnowledge]);
+  }, [knowledgePath, knowledgeSources, refreshKnowledge]);
 
   const browseKnowledge = useCallback(async () => {
     const picked = await api.selectFolder();
@@ -1216,6 +1232,9 @@ export default function App() {
                   {knowledgeSources.length === 0 && <li className="scope-empty">No indexed folders yet.</li>}
                   {knowledgeSources.map((source) => {
                     const stats = knowledgeStats[source.id];
+                    const overlapsAnother = knowledgeSources.some(
+                      (other) => other.id !== source.id && pathsOverlap(other.root, source.root),
+                    );
                     return (
                       <li key={source.id}>
                         <div className="knowledge-source">
@@ -1223,6 +1242,11 @@ export default function App() {
                           <span className="knowledge-stats">
                             {stats ? `${stats.documents} docs · ${stats.chunks} chunks` : "Loading status..."}
                           </span>
+                          {overlapsAnother && (
+                            <span className="knowledge-warning">
+                              Overlaps another indexed folder. Remove one to avoid duplicate results.
+                            </span>
+                          )}
                         </div>
                         <div className="knowledge-actions">
                           <button type="button" onClick={() => scanKnowledgeSource(source.id)} disabled={knowledgeBusy}>Scan</button>

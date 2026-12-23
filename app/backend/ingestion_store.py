@@ -9,6 +9,7 @@ in :mod:`retrieval`.
 from __future__ import annotations
 
 import json
+import os
 import struct
 import time
 from pathlib import Path
@@ -26,6 +27,17 @@ def unpack_vector(blob: bytes) -> list[float]:
     return list(struct.unpack(f"<{len(blob) // 4}f", blob))
 
 
+def _norm_root(root: str) -> str:
+    return os.path.normcase(os.path.normpath(str(Path(root).resolve())))
+
+
+def paths_overlap(a: str, b: str) -> bool:
+    """True when two folder paths are equal or one contains the other."""
+    na, nb = _norm_root(a), _norm_root(b)
+    return (na == nb or na.startswith(nb + os.sep)
+            or nb.startswith(na + os.sep))
+
+
 class IngestionStore:
     """Thin DAO over the ingest tables. All times are epoch seconds."""
 
@@ -39,15 +51,26 @@ class IngestionStore:
     # -- sources ------------------------------------------------------------
 
     def add_source(self, root: str, display_name: str) -> dict[str, Any]:
+        resolved = str(Path(root).resolve())
+        overlaps = self.overlapping_sources(resolved)
+        for existing in overlaps:
+            if _norm_root(existing["root"]) == _norm_root(resolved):
+                return existing  # same folder already indexed: reuse it
+        if overlaps:
+            other = overlaps[0]["root"]
+            raise ValueError(
+                f"Folder '{resolved}' overlaps an indexed folder already in the "
+                f"Knowledge Base: '{other}'. Remove the overlapping folder "
+                "first, or index only the parent folder.")
         now = time.time()
         self.conn.execute(
             "INSERT INTO ingest_sources (id, root, display_name, created_at, "
             "updated_at) VALUES (?,?,?,?,?) "
             "ON CONFLICT(root) DO UPDATE SET display_name=excluded.display_name, "
             "updated_at=excluded.updated_at",
-            (_new_id(), str(Path(root).resolve()), display_name, now, now))
+            (_new_id(), resolved, display_name, now, now))
         self.conn.commit()
-        return self.get_source_by_root(str(Path(root).resolve()))
+        return self.get_source_by_root(resolved)
 
     def get_source(self, source_id: str) -> dict[str, Any] | None:
         row = self.conn.execute(
@@ -64,11 +87,43 @@ class IngestionStore:
             "SELECT * FROM ingest_sources ORDER BY created_at").fetchall()
         return [dict(r) for r in rows]
 
+    def overlapping_sources(self, root: str,
+                            exclude_id: str | None = None) -> list[dict[str, Any]]:
+        return [s for s in self.list_sources()
+                if s["id"] != exclude_id and paths_overlap(root, s["root"])]
+
     def delete_source(self, source_id: str) -> None:
+        doc_ids = "SELECT id FROM ingest_documents WHERE source_id=?"
+        chunk_ids = f"SELECT id FROM ingest_chunks WHERE doc_id IN ({doc_ids})"
+        self.conn.execute(
+            f"DELETE FROM ingest_vectors WHERE chunk_rowid IN ({chunk_ids})",
+            (source_id,))
+        self.conn.execute(
+            f"DELETE FROM ingest_chunks_fts WHERE doc_id IN ({doc_ids})",
+            (source_id,))
+        self.conn.execute(
+            f"DELETE FROM ingest_chunks WHERE doc_id IN ({doc_ids})",
+            (source_id,))
         self.conn.execute(
             "DELETE FROM ingest_documents WHERE source_id=?", (source_id,))
         self.conn.execute(
             "DELETE FROM ingest_sources WHERE id=?", (source_id,))
+        self.conn.commit()
+
+    def cleanup_orphans(self) -> None:
+        """Remove chunks, FTS rows and vectors left by older 0.1.19 data."""
+        self.conn.execute(
+            "DELETE FROM ingest_vectors WHERE chunk_rowid NOT IN "
+            "(SELECT id FROM ingest_chunks)")
+        self.conn.execute(
+            "DELETE FROM ingest_chunks_fts WHERE doc_id NOT IN "
+            "(SELECT id FROM ingest_documents)")
+        self.conn.execute(
+            "DELETE FROM ingest_chunks WHERE doc_id NOT IN "
+            "(SELECT id FROM ingest_documents)")
+        self.conn.execute(
+            "DELETE FROM ingest_chunks_fts WHERE rowid NOT IN "
+            "(SELECT id FROM ingest_chunks)")
         self.conn.commit()
 
     # -- documents ----------------------------------------------------------
@@ -216,10 +271,20 @@ class IngestionStore:
         ids = list(chunk_rowids)
         if not ids:
             return []
-        q = ",".join("?" * len(ids))
+        out: list[tuple[int, list[float]]] = []
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            q = ",".join("?" * len(batch))
+            rows = self.conn.execute(
+                f"SELECT chunk_rowid, vec FROM ingest_vectors "
+                f"WHERE chunk_rowid IN ({q})", batch).fetchall()
+            out.extend((r["chunk_rowid"], unpack_vector(r["vec"])) for r in rows)
+        return out
+
+    def all_vectors(self) -> list[tuple[int, list[float]]]:
         rows = self.conn.execute(
-            f"SELECT chunk_rowid, vec FROM ingest_vectors "
-            f"WHERE chunk_rowid IN ({q})", ids).fetchall()
+            "SELECT chunk_rowid, vec FROM ingest_vectors "
+            "ORDER BY chunk_rowid").fetchall()
         return [(r["chunk_rowid"], unpack_vector(r["vec"])) for r in rows]
 
     def chunk_rowids(self) -> list[int]:
