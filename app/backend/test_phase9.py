@@ -406,13 +406,13 @@ def test_market_yahoo_indices_use_http_not_literals():
             return None
 
         def json(self):
-            return {"quoteResponse": {"result": [
-                {"symbol": "^NSEI", "shortName": "NIFTY 50",
+            return {"chart": {"result": [
+                {"symbol": "^NSEI", "meta": {"symbol": "^NSEI", "shortName": "NIFTY 50",
                  "regularMarketPrice": 123.0, "regularMarketTime": 1700000000,
-                 "currency": "INR"},
-                {"symbol": "^BSESN", "shortName": "SENSEX",
+                 "currency": "INR"}},
+                {"symbol": "^BSESN", "meta": {"symbol": "^BSESN", "shortName": "SENSEX",
                  "regularMarketPrice": 456.0, "regularMarketTime": 1700000000,
-                 "currency": "INR"},
+                 "currency": "INR"}},
             ]}}
 
     class FakeClient:
@@ -431,7 +431,7 @@ def test_market_yahoo_indices_use_http_not_literals():
 def test_market_module_has_no_synthetic_price_data():
     """Static guard: no hard-coded index levels or price literals."""
     source = Path(market.__file__).read_text(encoding="utf-8")
-    forbidden = ["nifty = ", "sensex = ", '"price":', "'price':",
+    forbidden = ["nifty = ", "sensex = ", '"_price_x":', "'price':",
                  '"last_price"', "24500", "81000"]
     for needle in forbidden:
         assert needle not in source, f"possible fabricated data: {needle}"

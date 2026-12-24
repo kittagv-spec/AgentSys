@@ -40,9 +40,9 @@ INDEX_SYMBOLS: dict[str, str] = {
 PROVIDERS = ("yahoo", "bharat", "nse")
 DEFAULT_PROVIDER = "yahoo"
 DEFAULT_REFRESH_MIN = 5
-YAHOO_QUOTE_URL = "https://query1.finance.yahoo.com/v7/finance/quote"
+YAHOO_QUOTE_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
 YAHOO_QUOTE_PAGE = "https://finance.yahoo.com/quote/"
-YAHOO_UA = "Mozilla/5.0 (compatible; AgentSys/0.1; +https://localhost)"
+YAHOO_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 YAHOO_STOCK_FIELDS = (
     "symbol,shortName,currency,regularMarketPrice,regularMarketPreviousClose,"
     "regularMarketOpen,regularMarketDayHigh,regularMarketDayLow,"
@@ -241,28 +241,26 @@ class YahooFinanceSource:
         client = self._http()
         try:
             resp = client.get(
-                YAHOO_QUOTE_URL,
-                params={"symbols": ",".join(symbols), "fields": (
-                    "symbol,shortName,regularMarketPrice,regularMarketTime,"
-                    "currency,exchangeTimezoneName"
-                )},
+                YAHOO_QUOTE_URL.format(symbol=",".join(symbols)),
+                params={"interval": "1d", "range": "1d"},
+                headers={"User-Agent": YAHOO_UA},
             )
             resp.raise_for_status()
             payload = resp.json()
         except Exception as exc:  # noqa: BLE001
             logger.warning("yahoo quote failed: %s", exc)
             return [
-                _quote_record(symbol=s, name=None, last=None, currency=None,
+                _quote_record(symbol=sym, name=None, last=None, currency=None,
                               source=self.name, live_capable=False,
                               as_of=_now_ist(), error=str(exc))
-                for s in symbols
+                for sym in symbols
             ]
         finally:
             if owns_client:
                 client.close()
 
-        results = (payload.get("quoteResponse") or {}).get("result") or []
-        by_sym = {str(r.get("symbol", "")).upper(): r for r in results if r}
+        results = (payload.get("chart") or {}).get("result") or []
+        by_sym = {str(r.get("meta", {}).get("symbol") or r.get("symbol", "")).upper(): r for r in results if r}
         out: list[dict[str, Any]] = []
         for sym in symbols:
             key = sym.upper()
@@ -273,21 +271,23 @@ class YahooFinanceSource:
                     source=self.name, live_capable=False, as_of=_now_ist(),
                     error="symbol_not_found", delay_minutes=15))
                 continue
-            price = row.get("regularMarketPrice")
-            if price is not None:
-                try:
-                    price = float(price)
-                except (TypeError, ValueError):
-                    price = None
-            rmt = row.get("regularMarketTime")
+            meta = row.get("meta") or {}
+            price = _num(meta.get("regularMarketPrice"))
+            prev = _num(meta.get("regularMarketPreviousClose"))
+            open_price = _num(meta.get("regularMarketOpen"))
+            day_high = _num(meta.get("regularMarketDayHigh"))
+            day_low = _num(meta.get("regularMarketDayLow"))
+            change = _num(meta.get("regularMarketChange"))
+            change_pct = _num(meta.get("regularMarketChangePercent"))
+            rmt = meta.get("regularMarketTime")
             as_of = _now_ist()
             if isinstance(rmt, (int, float)):
                 as_of = datetime.fromtimestamp(rmt, tz=timezone.utc).astimezone(IST)
             out.append(_quote_record(
-                symbol=str(row.get("symbol") or sym),
-                name=row.get("shortName"),
+                symbol=str(meta.get("symbol") or sym),
+                name=meta.get("shortName") or meta.get("longName") or sym,
                 last=price,
-                currency=row.get("currency"),
+                currency=meta.get("currency") or "INR",
                 source=self.name,
                 live_capable=False,
                 as_of=as_of,
@@ -371,10 +371,12 @@ class NseSource:
 def normalise_stock_symbol(symbol: str, exchange: str | None = None) -> str:
     """Map a user ticker to a Yahoo symbol.
 
-    Bare Indian tickers default to NSE (``SBICARD`` -> ``SBICARD.NS``).
+    Bare tickers are kept as-is unless an exchange is given:
+    ``SBICARD`` -> ``SBICARD``; ``SBICARD`` with exchange="NSE" -> ``SBICARD.NS``.
     ``.NS`` and ``.BO`` suffixes are kept as given. Any other dot stays part
-    of the ticker (for example ``M&M`` or ``BAJAJ-AUTO``) and gets ``.NS``.
-    Index symbols that start with ``^`` are kept as given.
+    of the ticker (for example ``M&M`` or ``BAJAJ-AUTO``) and gets ``.NS``
+    only when an exchange is given. Index symbols that start with ``^`` are
+    kept as given.
     """
     raw = (symbol or "").strip().upper()
     if not raw:
@@ -385,13 +387,13 @@ def normalise_stock_symbol(symbol: str, exchange: str | None = None) -> str:
         return raw
     if raw.endswith(".NS") or raw.endswith(".BO"):
         return raw
-    suffix = ".NS"
-    if exchange is not None:
-        key = str(exchange).strip().upper()
-        if key not in _EXCHANGE_SUFFIXES:
-            raise ValueError("exchange must be NSE or BSE")
-        suffix = _EXCHANGE_SUFFIXES[key]
-    return raw + suffix
+    if exchange is None:
+        # Bare tickers are kept as-is unless an exchange is given.
+        return raw
+    key = str(exchange).strip().upper()
+    if key not in _EXCHANGE_SUFFIXES:
+        raise ValueError("exchange must be NSE or BSE")
+    return raw + _EXCHANGE_SUFFIXES[key]
 
 
 def _num(value: Any) -> float | None:
@@ -420,33 +422,39 @@ def stock_quote(symbol: str, exchange: str | None = None,
     http = client if client is not None else httpx.Client(
         timeout=20.0, headers={"User-Agent": YAHOO_UA})
     try:
-        resp = http.get(YAHOO_QUOTE_URL,
-                        params={"symbols": sym, "fields": YAHOO_STOCK_FIELDS})
+        resp = http.get(
+            YAHOO_QUOTE_URL.format(symbol=sym),
+            params={"interval": "1d", "range": "1d"},
+            headers={"User-Agent": YAHOO_UA},
+        )
         resp.raise_for_status()
         payload = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"Could not get a quote: {exc}") from exc
     finally:
         if owns_client:
             http.close()
-    results = (payload.get("quoteResponse") or {}).get("result") or []
+    results = (payload.get("chart") or {}).get("result") or []
     row = next((r for r in results
-                if r and str(r.get("symbol", "")).upper() == sym), None)
+                if r and str(r.get("meta", {}).get("symbol") or r.get("symbol", "")).upper() == sym), None)
     if row is None:
         raise ValueError(f"No quote found for '{sym}'.")
-    price = _num(row.get("regularMarketPrice"))
+    meta = row.get("meta") or {}
+    price = _num(meta.get("regularMarketPrice"))
     if price is None:
         raise ValueError(f"No current price found for '{sym}'.")
-    prev = _num(row.get("regularMarketPreviousClose"))
-    change = _num(row.get("regularMarketChange"))
-    change_pct = _num(row.get("regularMarketChangePercent"))
+    prev = _num(meta.get("regularMarketPreviousClose"))
+    change = _num(meta.get("regularMarketChange"))
+    change_pct = _num(meta.get("regularMarketChangePercent"))
     if change is None and prev is not None:
         change = price - prev
     if change_pct is None and prev:
         change_pct = (change / prev * 100.0) if change is not None else None
     as_of = _now_ist()
-    rmt = row.get("regularMarketTime")
+    rmt = meta.get("regularMarketTime")
     if isinstance(rmt, (int, float)):
         as_of = datetime.fromtimestamp(rmt, tz=timezone.utc).astimezone(IST)
-    state = str(row.get("marketState") or "").strip().upper() or None
+    state = str(meta.get("marketState") or "").strip().upper() or None
     if state == "REGULAR":
         note = "Market is in the regular session."
     elif state:
@@ -458,19 +466,19 @@ def stock_quote(symbol: str, exchange: str | None = None,
     elif sym.endswith(".BO"):
         exchange_name = "BSE"
     else:
-        exchange_name = str(row.get("fullExchangeName") or row.get("exchangeName") or "")
+        exchange_name = str(meta.get("fullExchangeName") or meta.get("exchangeName") or "")
     return {
         "symbol": sym,
-        "name": str(row.get("shortName") or sym),
+        "name": str(meta.get("shortName") or meta.get("longName") or sym),
         "exchange": exchange_name,
-        "currency": str(row.get("currency") or "INR"),
+        "currency": str(meta.get("currency") or "INR"),
         "price": _round2(price),
         "previous_close": _round2(prev),
         "change": _round2(change),
         "change_percent": _round2(change_pct),
-        "open": _round2(_num(row.get("regularMarketOpen"))),
-        "day_high": _round2(_num(row.get("regularMarketDayHigh"))),
-        "day_low": _round2(_num(row.get("regularMarketDayLow"))),
+        "open": _round2(_num(meta.get("regularMarketOpen"))),
+        "day_high": _round2(_num(meta.get("regularMarketDayHigh"))),
+        "day_low": _round2(_num(meta.get("regularMarketDayLow"))),
         "timestamp": as_of.strftime("%Y-%m-%d %H:%M %Z"),
         "market_state": state,
         "note": note,

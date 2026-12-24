@@ -235,9 +235,40 @@ def _run_stock_quote(args: dict) -> str:
     import market
     try:
         quote = market.stock_quote(symbol, exchange=exchange)
-    except ValueError as exc:
-        raise ToolError(str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001 - network or feed failure
+    except (ValueError, Exception) as exc:  # noqa: BLE001
+        key = get_env("TAVILY_API_KEY")
+        if key:
+            try:
+                r = httpx.post(
+                    TAVILY_ENDPOINT,
+                    json={"api_key": key,
+                          "query": f"{symbol} share price previous close day high low",
+                          "search_depth": "basic",
+                          "max_results": MAX_SEARCH_RESULTS},
+                    headers={"User-Agent": USER_AGENT},
+                    timeout=20.0,
+                )
+                r.raise_for_status()
+                data = r.json()
+                results = data.get("results") or []
+                if results:
+                    lines = [f"Tavily fallback for {symbol} "
+                            "(Yahoo quote unavailable):"]
+                    for i, item in enumerate(results[:MAX_SEARCH_RESULTS], 1):
+                        title = (item.get("title") or "").strip()
+                        url = (item.get("url") or "").strip()
+                        content = (item.get("content") or "").strip()
+                        snippet = content[:MAX_SNIPPET_CHARS]
+                        lines.append(f"[{i}] {title}")
+                        if url:
+                            lines.append(f"   Source: {url}")
+                        if snippet:
+                            lines.append(f"   {snippet} [{i}]")
+                    return "\n".join(lines)
+            except Exception:  # noqa: BLE001
+                pass
+        if isinstance(exc, ValueError):
+            raise ToolError(str(exc)) from exc
         raise ToolError(f"Could not get a quote: {exc}") from exc
     return "\n".join([
         f"Stock quote for {quote['symbol']} (single source: Yahoo Finance, "

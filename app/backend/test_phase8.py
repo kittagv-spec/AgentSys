@@ -56,27 +56,30 @@ class _FakeClient:
 
 
 def _quote_payload(symbol="SBICARD.NS"):
-    return {"quoteResponse": {"result": [{
+    return {"chart": {"result": [{
         "symbol": symbol,
-        "shortName": "SBI Cards and Payment Services Limited",
-        "currency": "INR",
-        "regularMarketPrice": 540.35,
-        "regularMarketPreviousClose": 536.95,
-        "regularMarketOpen": 536.05,
-        "regularMarketDayHigh": 542.30,
-        "regularMarketDayLow": 534.40,
-        "regularMarketChange": 3.4,
-        "regularMarketChangePercent": 0.6332,
-        "regularMarketTime": 1798097340,
-        "marketState": "REGULAR",
-        "fullExchangeName": "NSE",
+        "meta": {
+            "symbol": symbol,
+            "shortName": "SBI Cards and Payment Services Limited",
+            "currency": "INR",
+            "regularMarketPrice": 540.35,
+            "regularMarketPreviousClose": 536.95,
+            "regularMarketOpen": 536.05,
+            "regularMarketDayHigh": 542.30,
+            "regularMarketDayLow": 534.40,
+            "regularMarketChange": 3.4,
+            "regularMarketChangePercent": 0.6332,
+            "regularMarketTime": 1798097340,
+            "marketState": "REGULAR",
+            "fullExchangeName": "NSE",
+        },
     }]}}
 
 
 def test_stock_quote_returns_one_clean_payload():
     import market
     fake = _FakeClient(_quote_payload())
-    quote = market.stock_quote("sbicard", client=fake)
+    quote = market.stock_quote("sbicard", exchange="NSE", client=fake)
     assert quote["symbol"] == "SBICARD.NS"
     assert quote["exchange"] == "NSE" and quote["currency"] == "INR"
     assert quote["price"] == 540.35
@@ -88,20 +91,19 @@ def test_stock_quote_returns_one_clean_payload():
     assert "regular session" in quote["note"]
     assert quote["timestamp"].endswith("IST")
     assert quote["source_url"] == "https://finance.yahoo.com/quote/SBICARD.NS"
-    assert fake.calls[0][0] == market.YAHOO_QUOTE_URL
-    assert fake.calls[0][1]["symbols"] == "SBICARD.NS"
-    assert "regularMarketPreviousClose" in fake.calls[0][1]["fields"]
+    assert "v8/finance/chart" in fake.calls[0][0]
 
 
 def test_stock_quote_symbol_mapping_is_careful():
     import market
-    assert market.normalise_stock_symbol("SBICARD") == "SBICARD.NS"
-    assert market.normalise_stock_symbol("sbicard") == "SBICARD.NS"
+    assert market.normalise_stock_symbol("SBICARD") == "SBICARD"
+    assert market.normalise_stock_symbol("sbicard") == "SBICARD"
     assert market.normalise_stock_symbol("SBICARD.NS") == "SBICARD.NS"
     assert market.normalise_stock_symbol("SBICARD.BO") == "SBICARD.BO"
     assert market.normalise_stock_symbol("SBICARD", "BSE") == "SBICARD.BO"
     assert market.normalise_stock_symbol("SBICARD", "nse") == "SBICARD.NS"
-    assert market.normalise_stock_symbol("M&M") == "M&M.NS"
+    assert market.normalise_stock_symbol("SBICARD", "NSE") == "SBICARD.NS"
+    assert market.normalise_stock_symbol("M&M") == "M&M"
     assert market.normalise_stock_symbol("bajaj-auto.bo") == "BAJAJ-AUTO.BO"
     assert market.normalise_stock_symbol("^NSEI") == "^NSEI"
     for bad in ("", "SBICARD NSE", "SBICARD;DROP", "X" * 30):
@@ -114,22 +116,22 @@ def test_stock_quote_symbol_mapping_is_careful():
 def test_stock_quote_closed_market_and_missing_data():
     import market
     payload = _quote_payload()
-    row = payload["quoteResponse"]["result"][0]
-    row["marketState"] = "CLOSED"
+    row = payload["chart"]["result"][0]
+    row["meta"]["marketState"] = "CLOSED"
     # Change fields missing: the tool derives them from price and previous close.
-    del row["regularMarketChange"]
-    del row["regularMarketChangePercent"]
-    quote = market.stock_quote("SBICARD", client=_FakeClient(payload))
+    del row["meta"]["regularMarketChange"]
+    del row["meta"]["regularMarketChangePercent"]
+    quote = market.stock_quote("SBICARD", exchange="NSE", client=_FakeClient(payload))
     assert quote["change"] == 3.4 and quote["change_percent"] == 0.63
     assert "not in the regular session" in quote["note"]
 
-    empty = _FakeClient({"quoteResponse": {"result": []}})
+    empty = _FakeClient({"chart": {"result": []}})
     with pytest.raises(ValueError):
-        market.stock_quote("SBICARD", client=empty)
-    no_price = _FakeClient({"quoteResponse": {"result": [
-        {"symbol": "SBICARD.NS", "currency": "INR"}]}})
+        market.stock_quote("SBICARD", exchange="NSE", client=empty)
+    no_price = _FakeClient({"chart": {"result": [
+        {"symbol": "SBICARD.NS", "meta": {"symbol": "SBICARD.NS", "currency": "INR"}}]}})
     with pytest.raises(ValueError):
-        market.stock_quote("SBICARD", client=no_price)
+        market.stock_quote("SBICARD", exchange="NSE", client=no_price)
 
 
 def test_get_stock_quote_tool_returns_payload_with_source(monkeypatch):
@@ -140,7 +142,7 @@ def test_get_stock_quote_tool_returns_payload_with_source(monkeypatch):
 
     def fake_quote(symbol, exchange=None, client=None):
         captured["args"] = (symbol, exchange)
-        return real_stock_quote("SBICARD", client=_FakeClient(_quote_payload()))
+        return real_stock_quote("SBICARD", exchange="NSE", client=_FakeClient(_quote_payload()))
 
     monkeypatch.setattr(market, "stock_quote", fake_quote)
     assert "get_stock_quote" in web_tools.WEB_TOOLS
@@ -163,6 +165,33 @@ def test_get_stock_quote_tool_returns_payload_with_source(monkeypatch):
     def failing_quote(symbol, exchange=None, client=None):
         raise ValueError("No quote found for 'NOPE.NS'.")
 
+    # With no Tavily key, the fallback does not trigger.
+    monkeypatch.setattr(web_tools, "get_env", lambda name: None)
     monkeypatch.setattr(market, "stock_quote", failing_quote)
     missing, ok_missing = web_tools.execute("get_stock_quote", {"symbol": "NOPE"})
     assert ok_missing is False and "No quote found" in missing
+
+
+def test_get_stock_quote_tavily_fallback(monkeypatch):
+    import market
+    import web_tools
+
+    def failing_quote(symbol, exchange=None, client=None):
+        raise ValueError("No quote found for 'NOPE.NS'.")
+
+    monkeypatch.setattr(market, "stock_quote", failing_quote)
+    monkeypatch.setenv("TAVILY_API_KEY", "x")
+
+    class Response:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"results": [
+            {"title": "SBICARD price", "url": "https://example.com/sbicard",
+             "content": "SBICARD price 540.35 INR"}]}
+
+    monkeypatch.setattr(web_tools.httpx, "post", lambda *a, **k: Response())
+
+    text, ok = web_tools.execute("get_stock_quote", {"symbol": "NOPE"})
+    assert ok is True
+    assert "Tavily fallback" in text
+    assert "https://example.com/sbicard" in text
