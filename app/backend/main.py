@@ -487,6 +487,19 @@ async def decide_memory_candidate(conversation_id: str, candidate_id: str, body:
 
 # -- chat (SSE) ---------------------------------------------------------------
 
+def _date_system_message() -> dict[str, str]:
+    """Tell every chat which day it is, so a past or today date is not 'future'."""
+    now_local = datetime.now().astimezone()
+    return {
+        "role": "system",
+        "content": (
+            f"The current local date and time is "
+            f"{now_local.strftime('%A, %d %B %Y, %H:%M %Z')}. "
+            "Treat this as today. A date on or before today is not in the future."
+        ),
+    }
+
+
 def _history(conversation_id: str) -> list[dict[str, str]]:
     """Prior turns plus the redacted/approved rolling memory context."""
     history: list[dict[str, str]] = []
@@ -509,7 +522,7 @@ async def chat(body: ChatIn) -> StreamingResponse:
     user_msg = store.add_message(body.conversation_id, "user", body.content)
     import memory
     memory.update(store, body.conversation_id, user_msg["id"], body.content)
-    messages = _history(body.conversation_id)
+    messages = [_date_system_message()] + _history(body.conversation_id)
     started = time.monotonic()
     parts: list[str] = []
 
@@ -838,6 +851,7 @@ def _build_tool_system_prompt() -> str:
                          f'Arguments JSON schema: {json.dumps(spec["parameters"])}')
     lines += [
         "",
+        _date_system_message()["content"],
         f"Approved folders: {', '.join(str(r) for r in allowed_roots()) or 'none'}.",
         "When the user mentions a file or folder inside an approved folder, use that "
         "folder-relative path (for example 'app\\backend'), not a guessed absolute path.",
@@ -860,6 +874,19 @@ def _build_tool_system_prompt() -> str:
             "access or a knowledge cutoff, and NEVER tell the user to look the answer "
             "up elsewhere: you have web tools for exactly this. Only reply directly "
             "without tools for questions you can fully answer without current data.")
+        lines.append(
+            "Web snippets can be old. Check the date in each result and use the "
+            "newest one. If results show older prices, search again with today's "
+            "date in the query, or call fetch_page on one live quote page. For "
+            "share prices, indices, news, and weather, give the date and time of "
+            "the figure (IST for India) and the source link. Give one price per "
+            "exchange (NSE and BSE) with the change in rupees and percent from the "
+            "previous close, plus previous close and day high/low when available. "
+            "Use one source for all key numbers. If sources disagree, use the "
+            "newest source and say so. Never show a range from different sources "
+            "as the price. If the market is closed, say the number is the last "
+            "close and give its date. If the user names a date on or before today, "
+            "treat it as a valid date, not a future date.")
     file_caps = (
         "listing a folder, reading, creating, writing, or updating a file in the approved folders"
         if write_mode != "off"
@@ -1566,7 +1593,8 @@ async def agent(body: AgentIn) -> StreamingResponse:
         yield sse({"type": "start", "user_message_id": user_msg["id"]})
         try:
             messages: list[dict[str, Any]] = (
-                ([{"role": "system", "content": system_prompt}] if system_prompt else [])
+                ([{"role": "system", "content": system_prompt}] if system_prompt
+                 else [_date_system_message()])
                 + ([{"role": "system", "content": document_context}]
                    if document_context else [])
                 + list(base_messages))

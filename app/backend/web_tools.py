@@ -13,6 +13,7 @@ private-network addresses are refused. Nothing here ever writes to disk.
 
 from __future__ import annotations
 
+from datetime import datetime
 import ipaddress
 import os
 import socket
@@ -141,16 +142,22 @@ def _run_web_search(args: dict) -> str:
     results = data.get("results") or []
     if not results:
         return f'No search results found for "{query.strip()}".'
-    lines = [f'Web search results for "{query.strip()}":']
+    now_local = datetime.now().astimezone()
+    lines = [f'Web search results for "{query.strip()}":',
+             f"Today is {now_local.strftime('%A, %d %B %Y, %H:%M %Z')}. "
+             "Snippets can be old; check any date in the text and prefer the newest result."]
     sources: list[str] = []
     for i, item in enumerate(results[:MAX_SEARCH_RESULTS], 1):
         title = (item.get("title") or "").strip()
         url = (item.get("url") or "").strip()
         content = (item.get("content") or "").strip()
+        published = (item.get("published_date") or "").strip()
         lines.append(f"[{i}] {title}")
         if url:
             lines.append(f"   Source: {url}")
             sources.append(url)
+        if published:
+            lines.append(f"   Published: {published}")
         if content:
             snippet = content[:MAX_SNIPPET_CHARS]
             lines.append(f"   {snippet} [{i}]")

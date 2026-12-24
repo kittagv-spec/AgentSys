@@ -690,5 +690,28 @@ def test_e2e_search_autorag_is_available_in_normal_chat(
     assert main._document_context("35+25*3") is None
 
 
+# == 10. Current date in every chat prompt (0.1.22) ==========================
+
+def test_e2e_date_is_in_every_chat_prompt(client, new_conversation, monkeypatch):
+    """Chat without tools still gets today's date in a system message."""
+    provider = use_provider(monkeypatch, ["ok"])
+    with client.stream("POST", "/api/chat", json={
+            "conversation_id": new_conversation, "model": "e2e-model",
+            "content": "hi"}) as resp:
+        assert resp.status_code == 200
+        sse_events(resp)
+    system = [m["content"] for m in provider.calls[0] if m["role"] == "system"]
+    assert any("The current local date and time is" in s for s in system)
+    assert any("Treat this as today" in s for s in system)
+    assert any("not in the future" in s for s in system)
+
+    provider2 = use_provider(monkeypatch, ["ok"])
+    agent_events(client, new_conversation, "35+25*3")
+    system2 = [m["content"] for m in provider2.calls[0] if m["role"] == "system"]
+    assert any("The current local date and time is" in s for s in system2)
+    assert any("Treat this as today" in s for s in system2)
+
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
