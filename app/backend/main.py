@@ -768,7 +768,8 @@ _AUTORAG_HINTS = re.compile(
     r"full library|whole library|entire library)\b")
 _WEB_HINTS = re.compile(
     r"(?i)\b(search|web|internet|online|browse|lookup|look up|"
-    r"weather|news|price|prices|current events|headlines|"
+    r"weather|news|price|prices|stocks?|shares?|equit(y|ies)|tickers?|"
+    r"quotes?|nse|bse|sensex|nifty|current events|headlines|"
     r"what is|who is|where is|when did|how many)\b")
 
 
@@ -887,6 +888,17 @@ def _build_tool_system_prompt() -> str:
             "as the price. If the market is closed, say the number is the last "
             "close and give its date. If the user names a date on or before today, "
             "treat it as a valid date, not a future date.")
+        lines.append(
+            "STOCK OR SHARE PRICE QUESTIONS: call get_stock_quote first. Use NSE "
+            "by default (ticker like SBICARD becomes SBICARD.NS); use exchange BSE "
+            "only when the user asks for BSE. Report the price, previous close, "
+            "change in rupees and percent, open, day high/low, timestamp, market "
+            "state, and source URL from that ONE result only. Do not add numbers "
+            "from other sites. If get_stock_quote fails, use web_search and then "
+            "fetch_page on one live quote page (prefer nseindia.com, bseindia.com, "
+            "or a major finance site), and take all numbers from that one page "
+            "only. Never stitch a range across sites. Always include the source "
+            "link as a full URL.")
     file_caps = (
         "listing a folder, reading, creating, writing, or updating a file in the approved folders"
         if write_mode != "off"
@@ -974,6 +986,23 @@ def _payload_hash(model: str, messages: list[dict[str, str]]) -> str:
     raw = json.dumps({"model": model, "messages": messages},
                      sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+_URL_IN_TEXT = re.compile(r"https?://", re.IGNORECASE)
+# Lines that web tools use to report a real source URL.
+_WEB_SOURCE_LINE = re.compile(r"(?m)^\s*(?:Source:|Source URL:|\[\d+\])\s*(https?://\S+)\s*$")
+_WEB_FETCH_HEAD = re.compile(r"(?m)^Content of (https?://\S+?):\s*$")
+
+
+def _web_source_urls(result: str) -> list[str]:
+    """Real URLs reported by one web tool result (search, page fetch, quote)."""
+    urls: list[str] = []
+    for pattern in (_WEB_SOURCE_LINE, _WEB_FETCH_HEAD):
+        for match in pattern.finditer(result):
+            url = match.group(1).rstrip(".,;)")
+            if url not in urls:
+                urls.append(url)
+    return urls
 
 
 def _extract_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
@@ -1588,6 +1617,7 @@ async def agent(body: AgentIn) -> StreamingResponse:
     async def stream() -> AsyncIterator[str]:
         parts: list[str] = []   # final answer text only (tool-call JSON excluded)
         steps: list[dict[str, Any]] = []
+        web_urls: list[str] = []   # real source URLs from web tools in this turn
         first_token_s: float | None = None
         final: dict[str, Any] = {}
         yield sse({"type": "start", "user_message_id": user_msg["id"]})
@@ -1723,6 +1753,10 @@ async def agent(body: AgentIn) -> StreamingResponse:
                         "duration_ms": duration_ms,
                         "summary": result[:TOOL_RESULT_PREVIEW]}
                 steps.append(step)
+                if name in WEB_TOOLS_SPEC and ok:
+                    for url in _web_source_urls(result):
+                        if url not in web_urls:
+                            web_urls.append(url)
                 yield sse({"type": "tool_start", "name": name, "args": args})
                 yield sse({"type": "tool_end", "name": name, "ok": ok,
                            "duration_ms": duration_ms,
@@ -1733,6 +1767,12 @@ async def agent(body: AgentIn) -> StreamingResponse:
                 # loop continues: next iteration produces the final answer
 
             content = "".join(parts)
+            if web_urls and not _URL_IN_TEXT.search(content):
+                # Deterministic fallback: the answer has no link, so add the
+                # real URLs that the web tools returned in this turn.
+                suffix = "\n\nSources:\n" + "\n".join(f"- {u}" for u in web_urls)
+                yield sse({"type": "delta", "content": suffix})
+                content += suffix
             eval_count = final.get("eval_count") or 0
             eval_duration = final.get("eval_duration") or 0
             stats: dict[str, Any] = {"elapsed_s": round(time.monotonic() - started, 3)}

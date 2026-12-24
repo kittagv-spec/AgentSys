@@ -713,5 +713,108 @@ def test_e2e_date_is_in_every_chat_prompt(client, new_conversation, monkeypatch)
 
 
 
+# == 11. Web Sources fallback and tighter price guidance (0.1.23) ============
+
+def test_web_source_urls_extracts_real_source_lines():
+    search = (
+        'Web search results for "SBICARD share price":\n'
+        "[1] SBICARD share price - NSE India\n"
+        "   Source: https://www.nseindia.com/get-quotes/equity?symbol=SBICARD\n"
+        "   540.35 INR in this snippet https://snippet.example/not-a-source [1]\n"
+        "Sources:\n"
+        "[1] https://www.nseindia.com/get-quotes/equity?symbol=SBICARD\n"
+    )
+    assert main._web_source_urls(search) == [
+        "https://www.nseindia.com/get-quotes/equity?symbol=SBICARD"]
+    assert main._web_source_urls(
+        "Content of https://example.com/quote:\nprice 540.35") == [
+        "https://example.com/quote"]
+    quote = ("Stock quote for SBICARD.NS\n"
+             '{"symbol": "SBICARD.NS"}\n'
+             "Source: https://finance.yahoo.com/quote/SBICARD.NS\n")
+    assert main._web_source_urls(quote) == [
+        "https://finance.yahoo.com/quote/SBICARD.NS"]
+    assert main._web_source_urls("no urls here") == []
+
+
+def test_e2e_web_sources_added_when_answer_has_no_url(
+        client, new_conversation, monkeypatch):
+    """A web tool ran and the answer has no link: append its real URLs."""
+    monkeypatch.setattr(main, "web_enabled", True)
+    assert main._wants_tools("Check the share price of SBICARD today") is True
+    search_result = (
+        'Web search results for "SBICARD share price":\n'
+        "Today is Thursday, 24 December 2026, 13:09 India Standard Time.\n"
+        "[1] SBICARD share price - NSE India\n"
+        "   Source: https://www.nseindia.com/get-quotes/equity?symbol=SBICARD\n"
+        "Sources:\n"
+        "[1] https://www.nseindia.com/get-quotes/equity?symbol=SBICARD\n"
+    )
+    monkeypatch.setattr(main, "web_execute",
+                        lambda name, args: (search_result, True))
+    provider = use_provider(monkeypatch, [
+        tool_call_json("web_search", {"query": "SBICARD share price today"}),
+        "SBICARD is 540.35 INR today.",
+    ])
+    events = agent_events(client, new_conversation,
+                          "Check the share price of SBICARD today")
+    tool_end = next(e for e in events if e["type"] == "tool_end")
+    assert tool_end["name"] == "web_search" and tool_end["ok"] is True
+    deltas = "".join(e["content"] for e in events if e["type"] == "delta")
+    assert "SBICARD is 540.35 INR today." in deltas
+    assert deltas.rstrip().endswith(
+        "Sources:\n- https://www.nseindia.com/get-quotes/equity?symbol=SBICARD")
+
+    conv = client.get(f"/api/conversations/{new_conversation}").json()
+    saved = conv["messages"][-1]["content"]
+    assert "Sources:\n- https://www.nseindia.com/get-quotes/equity?symbol=SBICARD" in saved
+
+    system = provider.calls[0][0]["content"]
+    assert "get_stock_quote" in system
+    assert "ONE result only" in system
+    assert "Never stitch a range across sites" in system
+
+
+def test_e2e_web_sources_not_duplicated_when_answer_has_url(
+        client, new_conversation, monkeypatch):
+    """The quote tool ran and the answer already gives its link: no extra list."""
+    monkeypatch.setattr(main, "web_enabled", True)
+    quote_result = (
+        "Stock quote for SBICARD.NS (single source: Yahoo Finance, "
+        "public delayed feed):\n"
+        '{"symbol": "SBICARD.NS", "price": 540.35, "source_url": '
+        '"https://finance.yahoo.com/quote/SBICARD.NS"}\n'
+        "Source: https://finance.yahoo.com/quote/SBICARD.NS\n"
+    )
+    monkeypatch.setattr(main, "web_execute",
+                        lambda name, args: (quote_result, True))
+    use_provider(monkeypatch, [
+        tool_call_json("get_stock_quote", {"symbol": "SBICARD"}),
+        "SBICARD.NS is 540.35 INR. Source: "
+        "https://finance.yahoo.com/quote/SBICARD.NS",
+    ])
+    events = agent_events(client, new_conversation,
+                          "What is the SBICARD share price?")
+    deltas = "".join(e["content"] for e in events if e["type"] == "delta")
+    assert "Sources:" not in deltas
+    assert deltas.count("https://finance.yahoo.com/quote/SBICARD.NS") == 1
+
+
+def test_e2e_web_sources_not_added_for_failed_tool(
+        client, new_conversation, monkeypatch):
+    """A failed web tool contributes no URLs, so no Sources block is added."""
+    monkeypatch.setattr(main, "web_enabled", True)
+    failure = "Web search failed: timeout\nSource: https://example.com/stale"
+    monkeypatch.setattr(main, "web_execute", lambda name, args: (failure, False))
+    use_provider(monkeypatch, [
+        tool_call_json("web_search", {"query": "SBICARD share price"}),
+        "I could not search the web.",
+    ])
+    events = agent_events(client, new_conversation,
+                          "Check the share price of SBICARD today")
+    deltas = "".join(e["content"] for e in events if e["type"] == "delta")
+    assert "Sources:" not in deltas
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

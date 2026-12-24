@@ -221,6 +221,32 @@ def _assert_public_http(url: str) -> None:
                 "Refusing to fetch local or private network addresses.")
 
 
+def _run_stock_quote(args: dict) -> str:
+    symbol = args.get("symbol")
+    if not isinstance(symbol, str) or not symbol.strip():
+        raise ToolError(
+            "A 'symbol' string is required (for example SBICARD, SBICARD.NS, "
+            "or SBICARD.BO).")
+    exchange = args.get("exchange")
+    if exchange is not None and (not isinstance(exchange, str)
+                                 or exchange.strip().upper() not in ("NSE", "BSE")):
+        raise ToolError("'exchange' must be 'NSE' or 'BSE'.")
+    import json
+    import market
+    try:
+        quote = market.stock_quote(symbol, exchange=exchange)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - network or feed failure
+        raise ToolError(f"Could not get a quote: {exc}") from exc
+    return "\n".join([
+        f"Stock quote for {quote['symbol']} (single source: Yahoo Finance, "
+        "public delayed feed):",
+        json.dumps(quote, ensure_ascii=False),
+        f"Source: {quote['source_url']}",
+    ])
+
+
 def _run_fetch_page(args: dict) -> str:
     url = args.get("url")
     if not isinstance(url, str) or not url.strip():
@@ -282,7 +308,8 @@ WEB_TOOLS: dict[str, dict] = {
     "web_search": {
         "description": ("Search the public internet (Tavily). Use for anything "
                         "needing current or external information: prices, news, "
-                        "facts, weather."),
+                        "facts, weather. For a stock or share price, call "
+                        "get_stock_quote first."),
         "parameters": {
             "type": "object",
             "properties": {
@@ -303,5 +330,27 @@ WEB_TOOLS: dict[str, dict] = {
             "required": ["url"],
         },
         "run": _run_fetch_page,
+    },
+    "get_stock_quote": {
+        "description": ("Get one clean quote for an NSE or BSE stock from the "
+                        "Yahoo Finance feed (no API key). Use this first for any "
+                        "stock or share price question. Returns symbol, currency, "
+                        "price, previous close, change (rupee and percent), open, "
+                        "day high/low, timestamp, market state, and source URL. "
+                        "Give symbol as a ticker such as SBICARD (defaults to NSE), "
+                        "SBICARD.NS, or SBICARD.BO."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "symbol": {"type": "string",
+                           "description": ("Stock ticker, e.g. SBICARD, SBICARD.NS, "
+                                           "or SBICARD.BO.")},
+                "exchange": {"type": "string", "enum": ["NSE", "BSE"],
+                             "description": ("Exchange for a bare ticker. "
+                                             "Default NSE.")},
+            },
+            "required": ["symbol"],
+        },
+        "run": _run_stock_quote,
     },
 }

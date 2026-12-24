@@ -16,9 +16,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime, time, timezone
 from typing import Any, Protocol
+from urllib.parse import quote as _url_quote
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -39,7 +41,17 @@ PROVIDERS = ("yahoo", "bharat", "nse")
 DEFAULT_PROVIDER = "yahoo"
 DEFAULT_REFRESH_MIN = 5
 YAHOO_QUOTE_URL = "https://query1.finance.yahoo.com/v7/finance/quote"
+YAHOO_QUOTE_PAGE = "https://finance.yahoo.com/quote/"
 YAHOO_UA = "Mozilla/5.0 (compatible; AgentSys/0.1; +https://localhost)"
+YAHOO_STOCK_FIELDS = (
+    "symbol,shortName,currency,regularMarketPrice,regularMarketPreviousClose,"
+    "regularMarketOpen,regularMarketDayHigh,regularMarketDayLow,"
+    "regularMarketChange,regularMarketChangePercent,regularMarketTime,"
+    "marketState,fullExchangeName,exchangeName"
+)
+_STOCK_SYMBOL_RE = re.compile(r"^[A-Za-z0-9^][A-Za-z0-9&.\-^]{0,23}$")
+_EXCHANGE_SUFFIXES = {"NSE": ".NS", "NS": ".NS", ".NS": ".NS",
+                       "BSE": ".BO", "BO": ".BO", ".BO": ".BO"}
 
 # Settings keys (store-backed).
 SETTING_PROVIDER = "market_provider"
@@ -354,6 +366,117 @@ class NseSource:
                           error="nse_not_configured")
             for s in symbols
         ]
+
+
+def normalise_stock_symbol(symbol: str, exchange: str | None = None) -> str:
+    """Map a user ticker to a Yahoo symbol.
+
+    Bare Indian tickers default to NSE (``SBICARD`` -> ``SBICARD.NS``).
+    ``.NS`` and ``.BO`` suffixes are kept as given. Any other dot stays part
+    of the ticker (for example ``M&M`` or ``BAJAJ-AUTO``) and gets ``.NS``.
+    Index symbols that start with ``^`` are kept as given.
+    """
+    raw = (symbol or "").strip().upper()
+    if not raw:
+        raise ValueError("symbol required")
+    if not _STOCK_SYMBOL_RE.match(raw):
+        raise ValueError("symbol must be a ticker such as SBICARD, SBICARD.NS, or SBICARD.BO")
+    if raw.startswith("^"):
+        return raw
+    if raw.endswith(".NS") or raw.endswith(".BO"):
+        return raw
+    suffix = ".NS"
+    if exchange is not None:
+        key = str(exchange).strip().upper()
+        if key not in _EXCHANGE_SUFFIXES:
+            raise ValueError("exchange must be NSE or BSE")
+        suffix = _EXCHANGE_SUFFIXES[key]
+    return raw + suffix
+
+
+def _num(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _round2(value: float | None) -> float | None:
+    return None if value is None else round(value, 2)
+
+
+def stock_quote(symbol: str, exchange: str | None = None,
+                client: httpx.Client | None = None) -> dict[str, Any]:
+    """One compact stock quote from the Yahoo public feed (delayed, no key).
+
+    Returns a single clean record: symbol, currency, price, previous close,
+    change (rupee and percent), open, day high/low, timestamp, market state,
+    and the source URL. Raises ValueError when the symbol has no price.
+    """
+    sym = normalise_stock_symbol(symbol, exchange)
+    owns_client = client is None
+    http = client if client is not None else httpx.Client(
+        timeout=20.0, headers={"User-Agent": YAHOO_UA})
+    try:
+        resp = http.get(YAHOO_QUOTE_URL,
+                        params={"symbols": sym, "fields": YAHOO_STOCK_FIELDS})
+        resp.raise_for_status()
+        payload = resp.json()
+    finally:
+        if owns_client:
+            http.close()
+    results = (payload.get("quoteResponse") or {}).get("result") or []
+    row = next((r for r in results
+                if r and str(r.get("symbol", "")).upper() == sym), None)
+    if row is None:
+        raise ValueError(f"No quote found for '{sym}'.")
+    price = _num(row.get("regularMarketPrice"))
+    if price is None:
+        raise ValueError(f"No current price found for '{sym}'.")
+    prev = _num(row.get("regularMarketPreviousClose"))
+    change = _num(row.get("regularMarketChange"))
+    change_pct = _num(row.get("regularMarketChangePercent"))
+    if change is None and prev is not None:
+        change = price - prev
+    if change_pct is None and prev:
+        change_pct = (change / prev * 100.0) if change is not None else None
+    as_of = _now_ist()
+    rmt = row.get("regularMarketTime")
+    if isinstance(rmt, (int, float)):
+        as_of = datetime.fromtimestamp(rmt, tz=timezone.utc).astimezone(IST)
+    state = str(row.get("marketState") or "").strip().upper() or None
+    if state == "REGULAR":
+        note = "Market is in the regular session."
+    elif state:
+        note = "Market is not in the regular session; this is the last traded/close value."
+    else:
+        note = "Market state was not reported."
+    if sym.endswith(".NS"):
+        exchange_name = "NSE"
+    elif sym.endswith(".BO"):
+        exchange_name = "BSE"
+    else:
+        exchange_name = str(row.get("fullExchangeName") or row.get("exchangeName") or "")
+    return {
+        "symbol": sym,
+        "name": str(row.get("shortName") or sym),
+        "exchange": exchange_name,
+        "currency": str(row.get("currency") or "INR"),
+        "price": _round2(price),
+        "previous_close": _round2(prev),
+        "change": _round2(change),
+        "change_percent": _round2(change_pct),
+        "open": _round2(_num(row.get("regularMarketOpen"))),
+        "day_high": _round2(_num(row.get("regularMarketDayHigh"))),
+        "day_low": _round2(_num(row.get("regularMarketDayLow"))),
+        "timestamp": as_of.strftime("%Y-%m-%d %H:%M %Z"),
+        "market_state": state,
+        "note": note,
+        "source": "Yahoo Finance public delayed feed",
+        "source_url": YAHOO_QUOTE_PAGE + _url_quote(sym, safe="^"),
+    }
 
 
 def resolve_source(store: Any,
